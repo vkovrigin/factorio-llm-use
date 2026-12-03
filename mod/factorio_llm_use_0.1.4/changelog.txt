@@ -1,4 +1,10 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.1.4
+Date: 2026-12-03
+  Features:
+    - Customize engineer names and colors. Follow a player or another engineer.
+    - Board native transport, track arrivals, and operate virtual circuit signals.
+---------------------------------------------------------------------------------------------------
 Version: 0.1.3
 Date: 2026-12-03
   Features:

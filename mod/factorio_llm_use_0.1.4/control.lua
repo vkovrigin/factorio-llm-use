@@ -70,6 +70,11 @@ operations.create_engineer = function(_, p)
   return summary(id, member)
 end
 
+operations.follow_engineer = function(s, p)
+  assert(type(p.leader) == "string" and p.leader ~= "", "A leader ID is required")
+  return agent.follow_character(s, p, engineer(state(), p.leader).agent)
+end
+
 commands.add_command("llm-use", "Factorio LLM Use RCON bridge", function(command)
   if command.player_index then return end
   local request = helpers.json_to_table(command.parameter or "")

@@ -33,6 +33,29 @@ add a named character. Pass `engineer` to the action and construction tools to
 address a character. A dedicated MCP process can set `FACTORIO_ENGINEER_ID` for its
 default target. When explicitly targeting another engineer, poll that engineer's
 running action to keep its heartbeat current.
+
+`configure_engineer` changes the visible name and RGB color. The mod updates one
+native chart tag per engineer on charted terrain, so players on their force can
+find them on the map. The tag follows the character, moves between surfaces and
+is recreated after respawn. Factorio controls chart-tag display on the client.
+
+`follow_player` and `follow_engineer` use native walking and refresh the route as
+the leader moves. A follower waits when the leader changes surface and stops when
+the leader disappears, the action is cancelled, or its timer ends.
+
+## Transport
+
+- `board_transport` and `disembark_transport` use native seats on vehicles and
+  rolling stock. Space Exploration cargo silos resolve to an existing reachable
+  rocket passenger seat. On an SE spaceship, walk onto its deck before flight.
+- `wait_for_arrival` observes the real character's surface and finishes when it
+  reaches the named destination. It waits until the end of a cargo rocket's
+  spectator-seat phase.
+- `set_circuit_signal` writes one virtual signal to a reachable combinator, in an
+  unnamed section. For SE, a configured rocket silo can launch on `signal-green`.
+  A configured spaceship console accepts `se-spaceship-launch`. SE owns routing,
+  fuel, integrity checks, landing and scheduling. Configure the route through the
+  native SE interface or schedule before issuing a launch signal.
 Movement and shooting are applied by game ticks, while the MCP client polls action
 state. A missing heartbeat cancels movement and mining, and returns unconsumed
 crafting ingredients. Combat tactics and reliable automatic retreat are not claimed.

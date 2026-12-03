@@ -48,7 +48,7 @@ class McpClient:
             {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
-                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.3"},
+                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.4"},
             },
         )
         self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -317,6 +317,103 @@ rcon.print('true')""")
         and {i["name"]: i["count"] for i in a["inventory"]} == {"iron-plate": 10}
         and {i["name"]: i["count"] for i in b["inventory"]} == {"copper-plate": 12},
     )
+    field_tools(mcp, lua, check)
+
+
+def field_tools(mcp, lua, check):
+    color = {"r": 0.2, "g": 0.6, "b": 0.9}
+    mcp.tool("configure_engineer", engineer="builder", label="Blue Builder", color=color)
+    actual = lua("""local a=remote.call('factorio_llm_use','get_agent','builder')
+      rcon.print(helpers.table_to_json({name=a.name_tag,color=a.color}))""")
+    check(
+        "engineer name and color are visible on the actual character",
+        actual["name"] == "Blue Builder" and abs(actual["color"]["b"] - 0.9) < 0.01,
+    )
+    setup = lua("""local s=game.surfaces['llm-use-crew-test']
+      local a=remote.call('factorio_llm_use','get_agent','builder'); a.teleport({0,0},s)
+      local b=remote.call('factorio_llm_use','get_agent','supplier'); b.teleport({4,0},s)
+      local car=s.create_entity{name='car',position={22,4},force=a.force}
+      local c=s.create_entity{name='constant-combinator',position={18,-2},force=a.force}
+      c.get_or_create_control_behavior().add_section()
+      a.force.chart(s, {{-32,-32},{32,32}})
+      rcon.print(helpers.table_to_json({car=car.unit_number,combinator=c.position}))""")
+    follower = mcp.tool("follow_engineer", engineer="builder", leader="supplier", distance=3)
+    leader = mcp.tool("move_to", engineer="supplier", x=20, y=0, surface="llm-use-crew-test")
+    deadline = time.monotonic() + 16
+    reached = False
+    while time.monotonic() < deadline:
+        mcp.tool("get_action_status", engineer="builder", action_id=follower["action_id"])
+        leader_status = mcp.tool(
+            "get_action_status", engineer="supplier", action_id=leader["action_id"]
+        )
+        pos = mcp.tool("get_agent_status", engineer="builder")["position"]
+        if leader_status["status"] == "succeeded" and pos["x"] >= 16:
+            reached = True
+            break
+        time.sleep(0.2)
+    check("follower repaths and reaches its moving leader", reached)
+    mcp.tool("cancel_action", engineer="builder")
+    time.sleep(0.6)
+    chart = lua("""local a=remote.call('factorio_llm_use','get_agent','builder'); local matches={}
+      for _,tag in pairs(a.force.find_chart_tags(a.surface)) do
+        if tag.text=='Blue Builder' then matches[#matches+1]=tag.position end
+      end
+      rcon.print(helpers.table_to_json({tags=matches,character=a.position}))""")
+    check(
+        "the named native map marker follows the engineer without duplicates",
+        chart["tags"] == [chart["character"]],
+    )
+    native = mcp.tool("board_transport", engineer="supplier", unit_number=setup["car"])
+    occupant = lua("""local a=remote.call('factorio_llm_use','get_agent','supplier')
+      rcon.print(helpers.table_to_json({passenger=a.vehicle.get_passenger()==a}))""")
+    check(
+        "engineer boards the native passenger seat",
+        native["seat"] == "passenger" and occupant["passenger"],
+    )
+    mcp.tool("disembark_transport", engineer="supplier")
+    check(
+        "engineer disembarks natively",
+        not mcp.tool("get_agent_status", engineer="supplier").get("vehicle"),
+    )
+    mcp.tool(
+        "set_circuit_signal",
+        engineer="supplier",
+        name="constant-combinator",
+        position=setup["combinator"],
+        surface="llm-use-crew-test",
+        signal="signal-green",
+        value=7,
+    )
+    signal = lua("""local e=game.surfaces['llm-use-crew-test'].find_entities_filtered{name='constant-combinator'}[1]
+      local slot=e.get_control_behavior().get_section(1).get_slot(1)
+      rcon.print(helpers.table_to_json({name=slot.value.name,value=slot.min}))""")
+    check(
+        "engineer writes the actual constant combinator signal",
+        signal == {"name": "signal-green", "value": 7},
+    )
+    if mcp.tool("transport_capabilities").get("space_exploration", {}).get("cargo_rocket_seats"):
+        silo = lua("""local s=game.surfaces.nauvis; local pos={x=4096,y=4096}
+local a=remote.call('factorio_llm_use','get_agent','supplier')
+s.request_to_generate_chunks(pos,1); s.force_generate_chunk_requests()
+local area={{4088,4088},{4104,4104}}; for _, e in pairs(s.find_entities_filtered{area=area}) do e.destroy() end
+local tiles={}; for x=4088,4103 do for y=4088,4103 do tiles[#tiles+1]={name='grass-1',position={x,y}} end end
+s.set_tiles(tiles)
+local e=assert(s.create_entity{name='se-rocket-launch-pad',position=pos,force=a.force,raise_built=true})
+local seat=assert(s.find_entities_filtered{name='se-rocket-launch-pad-_-seat',area=area}[1])
+a.teleport({seat.position.x,seat.position.y+1},s)
+rcon.print(helpers.table_to_json({position=e.position}))""")
+        result = mcp.tool(
+            "board_transport",
+            engineer="supplier",
+            name="se-rocket-launch-pad",
+            surface="nauvis",
+            position=silo["position"],
+        )
+        check(
+            "engineer occupies a native Space Exploration cargo rocket seat",
+            result["vehicle"] == "se-rocket-launch-pad-_-seat" and result["seat"] == "passenger",
+        )
+        mcp.tool("disembark_transport", engineer="supplier")
 
 
 def run(args):
@@ -327,7 +424,7 @@ def run(args):
     for source in Path(args.mods).iterdir():
         if source.is_file():
             shutil.copy2(source, root / "mods" / source.name)
-    shutil.copytree(PROJECT / "mod/factorio_llm_use_0.1.3", root / "mods/factorio_llm_use_0.1.3")
+    shutil.copytree(PROJECT / "mod/factorio_llm_use_0.1.4", root / "mods/factorio_llm_use_0.1.4")
     mods = json.loads((root / "mods/mod-list.json").read_text(encoding="utf-8-sig"))
     mods["mods"] = [m for m in mods["mods"] if m["name"] != "factorio_llm_use"]
     mods["mods"].append({"name": "factorio_llm_use", "enabled": True})

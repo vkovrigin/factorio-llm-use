@@ -58,6 +58,13 @@ def create_server(bridge: Bridge, default_engineer: str | None = None) -> MCPSer
         return await invoke("agent_status", locals_to_params(locals()))
 
     @server.tool()
+    async def configure_engineer(
+        label: str | None = None, color: dict[str, float] | None = None, engineer: str | None = None
+    ) -> str:
+        """Set an engineer's visible name and RGB color (channels 0–1), including after respawn."""
+        return await invoke("configure_engineer", locals_to_params(locals()))
+
+    @server.tool()
     async def respawn_agent(engineer: str | None = None) -> str:
         """Recover a dead or missing AI at the player force spawn with an empty inventory.
 
@@ -108,6 +115,64 @@ def create_server(bridge: Bridge, default_engineer: str | None = None) -> MCPSer
     ) -> str:
         """Walk with the engine pathfinder. Returns an action ID; never teleports."""
         return await invoke("move_to", locals_to_params(locals()))
+
+    @server.tool()
+    async def follow_player(
+        player: str, distance: float = 3, timeout: float = 300, engineer: str | None = None
+    ) -> str:
+        """Follow a connected player on foot, repath when they move, and wait across surfaces."""
+        return await invoke("follow_player", locals_to_params(locals()))
+
+    @server.tool()
+    async def follow_engineer(
+        leader: str, distance: float = 3, timeout: float = 300, engineer: str | None = None
+    ) -> str:
+        """Follow another engineer on foot until cancelled, timed out, or the leader dies."""
+        return await invoke("follow_engineer", locals_to_params(locals()))
+
+    @server.tool()
+    async def board_transport(
+        unit_number: int | None = None,
+        name: str | None = None,
+        position: dict[str, float] | None = None,
+        surface: str | None = None,
+        seat: Literal["driver", "passenger"] | None = None,
+        engineer: str | None = None,
+    ) -> str:
+        """Board a nearby friendly vehicle or a Space Exploration cargo rocket silo seat."""
+        return await invoke("board_transport", locals_to_params(locals()))
+
+    @server.tool()
+    async def disembark_transport(engineer: str | None = None) -> str:
+        """Leave the engineer's seat using native vehicle rules."""
+        return await invoke("disembark_transport", locals_to_params(locals()))
+
+    @server.tool()
+    async def wait_for_arrival(
+        destination: str, timeout: float = 600, engineer: str | None = None
+    ) -> str:
+        """Start tracking arrival at a named surface during a native ride or flight."""
+        return await invoke("wait_for_arrival", locals_to_params(locals()))
+
+    @server.tool()
+    async def set_circuit_signal(
+        signal: str,
+        value: int,
+        unit_number: int | None = None,
+        name: str | None = None,
+        position: dict[str, float] | None = None,
+        surface: str | None = None,
+        section: int = 1,
+        slot: int = 1,
+        engineer: str | None = None,
+    ) -> str:
+        """Write one virtual signal to an authorized nearby constant combinator slot."""
+        return await invoke("set_circuit_signal", locals_to_params(locals()))
+
+    @server.tool()
+    async def transport_capabilities() -> str:
+        """List available transport operations and Space Exploration launch signals."""
+        return await invoke("transport_capabilities")
 
     @server.tool()
     async def mine_entity(
