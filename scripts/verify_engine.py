@@ -48,7 +48,7 @@ class McpClient:
             {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
-                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.6"},
+                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.7"},
             },
         )
         self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -424,9 +424,9 @@ def run(args):
     for source in Path(args.mods).iterdir():
         if source.is_file():
             shutil.copy2(source, root / "mods" / source.name)
-    shutil.copytree(PROJECT / "mod/factorio_llm_use_0.1.6", root / "mods/factorio_llm_use_0.1.6")
+    shutil.copytree(PROJECT / "mod/factorio_llm_use_0.1.7", root / "mods/factorio_llm_use_0.1.7")
     if args.panel_only:
-        control = root / "mods/factorio_llm_use_0.1.6/control.lua"
+        control = root / "mods/factorio_llm_use_0.1.7/control.lua"
         with control.open("a", encoding="utf-8") as stream:
             stream.write("""
 local probe_mod_gui = require('mod-gui')
@@ -560,6 +560,108 @@ remote.add_interface('llm_panel_probe', {
     try:
         process = start(copied_save)
         mcp = McpClient(password, args.rcon_port, root)
+        if args.measurement_only:
+            arena = "llm-use-measurement-test"
+            position = lua("""local s=game.create_surface('llm-use-measurement-test',{width=128,height=128,autoplace_controls={}})
+s.request_to_generate_chunks({0,0},1); s.force_generate_chunk_requests()
+local area={{-12,-5},{12,5}}; for _,e in pairs(s.find_entities_filtered{area=area}) do e.destroy() end
+local tiles={}; for x=-12,11 do for y=-5,4 do tiles[#tiles+1]={name='grass-1',position={x,y}} end end
+s.set_tiles(tiles)
+local sensor
+for x=-3,8 do
+  local e=assert(s.create_entity{name='transport-belt',position={x+0.5,0.5},direction=defines.direction.east,force='player'})
+  if x==0 then sensor=e end
+end
+local pole=assert(s.create_entity{name='small-electric-pole',position={0.5,2.5},force='player'})
+local wire=defines.wire_connector_id.circuit_red
+assert(sensor.get_wire_connector(wire,true).connect_to(pole.get_wire_connector(wire,true),false,defines.wire_origin.script))
+local control=sensor.get_or_create_control_behavior()
+control.read_contents=true
+control.read_contents_mode=defines.control_behavior.transport_belt.content_read_mode.hold
+rcon.print(helpers.table_to_json(sensor.position))""")
+            source = {
+                "surface": arena,
+                "name": "transport-belt",
+                "position": position,
+                "wire": "red",
+            }
+            try:
+                mcp.tool("start_circuit_measurement", **source)
+            except RuntimeError as error:
+                assert "Pulse" in str(error), str(error)
+            else:
+                raise AssertionError("Hold mode was accepted as belt throughput")
+            check("belt throughput rejects Hold mode")
+            lua("""local s=game.surfaces['llm-use-measurement-test']
+local sensor=s.find_entity('transport-belt',{0.5,0.5})
+sensor.get_control_behavior().read_contents_mode=defines.control_behavior.transport_belt.content_read_mode.pulse
+rcon.print('true')""")
+            active = mcp.tool("start_circuit_measurement", **source, duration_ticks=420)
+            for item in (
+                "iron-plate",
+                "iron-plate",
+                "copper-plate",
+                "iron-plate",
+                "copper-plate",
+                "iron-plate",
+                "copper-plate",
+            ):
+                inserted = lua(f"""local s=game.surfaces['llm-use-measurement-test']
+local belt=s.find_entity('transport-belt',{{-1.5,0.5}})
+rcon.print(tostring(belt.get_transport_line(1).insert_at_back{{name='{item}',count=1}}))""")
+                assert inserted, f"Fixture failed to inject {item}"
+                time.sleep(0.2)
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                result = mcp.tool("get_measurement", measurement_id=active["measurement_id"])
+                if result["status"] != "running":
+                    break
+                time.sleep(0.3)
+            reference = lua("""local s=game.surfaces['llm-use-measurement-test']
+local result={['iron-plate']=0,['copper-plate']=0}
+for x=1,8 do local line=s.find_entity('transport-belt',{x+0.5,0.5}).get_transport_line(1)
+  for name in pairs(result) do result[name]=result[name]+line.get_item_count(name) end
+end
+rcon.print(helpers.table_to_json(result))""")
+            report["measurement_evidence"] = {"circuit": result, "downstream": reference}
+            check(
+                "native pulse totals match independent downstream item counts",
+                result["status"] == "succeeded"
+                and result["sampled_ticks"] == 420
+                and {s["name"]: s["count"] for s in result["totals"]} == reference
+                and reference == {"iron-plate": 4, "copper-plate": 3},
+            )
+            second = mcp.tool("start_circuit_measurement", **source, duration_ticks=120)
+            cancelled = mcp.tool("cancel_measurement", measurement_id=second["measurement_id"])
+            check(
+                "measurement cancellation retains its partial result",
+                cancelled["status"] == "cancelled",
+            )
+            third = mcp.tool("start_circuit_measurement", **source, duration_ticks=120)
+            lua("""local s=game.surfaces['llm-use-measurement-test']; local wire=defines.wire_connector_id.circuit_red
+local pole=s.find_entities_filtered{name='small-electric-pole'}[1]
+local combinator=assert(s.create_entity{name='constant-combinator',position={2.5,2.5},force='player'})
+assert(pole.get_wire_connector(wire,true).connect_to(combinator.get_wire_connector(wire,true),false,defines.wire_origin.script))
+rcon.print('true')""")
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                changed = mcp.tool("get_measurement", measurement_id=third["measurement_id"])
+                if changed["status"] != "running":
+                    break
+                time.sleep(0.1)
+            check(
+                "changing wires fails the running measurement rather than mixing totals",
+                changed["status"] == "failed",
+            )
+            try:
+                mcp.tool("start_circuit_measurement", **source)
+            except RuntimeError as error:
+                assert "whole network" in str(error), str(error)
+            else:
+                raise AssertionError("A shared wire was accepted for measuring one belt")
+            check("belt scope rejects a wire with another signal-capable entity")
+            report["passed"] = True
+            return
         if args.inspection_only:
             arena = "llm-use-inspection-test"
             fixture = lua("""local s=game.create_surface('llm-use-inspection-test',{width=128,height=128,autoplace_controls={}})
@@ -1076,6 +1178,9 @@ if __name__ == "__main__":
     parser.add_argument("--game-port", type=int, default=34200)
     parser.add_argument("--rcon-port", type=int, default=27077)
     scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument(
+        "--measurement-only", action="store_true", help="Verify native belt pulse sampling"
+    )
     scenario.add_argument(
         "--inspection-only",
         action="store_true",

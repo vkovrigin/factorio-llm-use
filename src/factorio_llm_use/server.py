@@ -177,6 +177,36 @@ def create_server(bridge: Bridge, default_engineer: str | None = None) -> MCPSer
         return await invoke("set_circuit_signal", locals_to_params(locals()))
 
     @server.tool()
+    async def start_circuit_measurement(
+        unit_number: int | None = None,
+        name: str | None = None,
+        position: dict[str, float] | None = None,
+        surface: str | None = None,
+        wire: Literal["red", "green"] = "red",
+        duration_ticks: int = 600,
+        scope: Literal["belt", "network"] = "belt",
+        engineer: str | None = None,
+    ) -> str:
+        """Sample native circuit signals for a bounded number of game ticks.
+
+        With scope=belt, use a belt in Pulse read mode on a dedicated wire connected
+        only to that belt and poles. With scope=network, sums describe all senders on
+        the wire. Sustained values are summed each tick and are not item throughput.
+        No circuit or belt configuration is changed. Poll get_measurement for results.
+        """
+        return await invoke("start_circuit_measurement", locals_to_params(locals()))
+
+    @server.tool()
+    async def get_measurement(measurement_id: str, engineer: str | None = None) -> str:
+        """Read the measurement status, sampled ticks, totals and counts per game minute."""
+        return await invoke("get_measurement", locals_to_params(locals()))
+
+    @server.tool()
+    async def cancel_measurement(measurement_id: str, engineer: str | None = None) -> str:
+        """Stop sampling and retain the partial result."""
+        return await invoke("cancel_measurement", locals_to_params(locals()))
+
+    @server.tool()
     async def transport_capabilities() -> str:
         """List available transport operations and Space Exploration launch signals."""
         return await invoke("transport_capabilities")

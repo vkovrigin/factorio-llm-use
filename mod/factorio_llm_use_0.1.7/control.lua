@@ -2,6 +2,7 @@ local agent = require("lib.agent")
 local world = require("lib.world")
 local blueprints = require("lib.blueprints")
 local panel = require("lib.engineer_panel")
+local measurement = require("lib.measurement")
 
 local function state()
   storage.llm = storage.llm or {cache = {}, cache_order = {}}
@@ -33,7 +34,7 @@ local function summary(id, member)
 end
 
 local operations = {}
-for _, group in ipairs({agent.operations, world.operations, blueprints.operations}) do
+for _, group in ipairs({agent.operations, world.operations, blueprints.operations, measurement.operations}) do
   for name, handler in pairs(group) do operations[name] = handler end
 end
 operations.ping = function(s)
@@ -140,7 +141,12 @@ script.on_nth_tick(30, function()
     end
   end
 end)
-script.on_event(defines.events.on_tick, function() each_engineer(agent.tick) end)
+script.on_event(defines.events.on_tick, function()
+  each_engineer(function(s)
+    agent.tick(s)
+    measurement.tick(s)
+  end)
+end)
 script.on_event(defines.events.on_entity_died, function(event)
   each_engineer(agent.entity_died, event)
 end, {{filter = "type", type = "character"}})

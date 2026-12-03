@@ -109,6 +109,21 @@ blocked positions and positions it cannot verify. Tile work, snap-to-grid placem
 overlap between planned entities and settings on existing structures require separate
 verification. The normal Factorio blueprint placement remains authoritative.
 
+## Measurements
+
+`start_circuit_measurement` samples the selected red or green wire once per game
+tick. For a single belt, connect it to an otherwise unused wire and enable **Read
+belt contents → Pulse**. The result gives per-item totals, the sampled window and
+items per game minute. Belt scope requires a wire shared only by that belt and
+poles, so signals from other devices cannot be mistaken for belt throughput.
+
+Network scope samples the sum of every sender on the chosen wire. Use it with
+devices that emit events as pulses. A held signal contributes its value on every
+tick. `get_measurement` reads the result and `cancel_measurement` stops sampling
+while preserving partial totals. Measurements run independently of walking,
+building and other actions. A changed wire or lost source ends the measurement
+with an explicit failure and the partial result.
+
 ## Compatibility boundaries
 
 No entity-name whitelist is used. Special mechanics still need engine-aware operations:
