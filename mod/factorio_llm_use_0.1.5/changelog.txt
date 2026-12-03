@@ -1,4 +1,9 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.1.5
+Date: 2026-12-03
+  Features:
+    - In-game engineer roster with names, colors, positions, current actions and map navigation.
+---------------------------------------------------------------------------------------------------
 Version: 0.1.4
 Date: 2026-12-03
   Features:

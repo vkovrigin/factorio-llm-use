@@ -1,6 +1,7 @@
 local agent = require("lib.agent")
 local world = require("lib.world")
 local blueprints = require("lib.blueprints")
+local panel = require("lib.engineer_panel")
 
 local function state()
   storage.llm = storage.llm or {cache = {}, cache_order = {}}
@@ -24,9 +25,11 @@ local function summary(id, member)
   local character = member.agent
   local alive = character and character.valid and character.health > 0 or false
   return {engineer = id, label = member.label or "LLM engineer", alive = alive,
+    color = alive and character.color or member.color,
+    force = alive and character.force.name or "player",
     unit_number = alive and character.unit_number or nil,
     surface = alive and character.surface.name or nil, position = alive and character.position or nil,
-    action = member.action and {id = member.action.id, type = member.action.type} or nil}
+    action = member.action and {id = member.action.id, type = member.action.type, detail = member.action.detail} or nil}
 end
 
 local operations = {}
@@ -110,8 +113,33 @@ commands.add_command("llm-use", "Factorio LLM Use RCON bridge", function(command
   rcon.print(response)
 end)
 
-script.on_init(function() each_engineer(agent.initialize) end)
-script.on_configuration_changed(function() each_engineer(agent.initialize) end)
+local function initialize()
+  each_engineer(agent.initialize)
+  for _, player in pairs(game.players) do panel.ensure_button(player) end
+end
+
+script.on_init(initialize)
+script.on_configuration_changed(initialize)
+script.on_event(defines.events.on_player_joined_game, function(event)
+  panel.ensure_button(game.get_player(event.player_index))
+end)
+script.on_event(defines.events.on_gui_click, function(event)
+  panel.click(event, function() return operations.list_engineers().engineers end, function(id)
+    local s = state()
+    local member = id == "default" and s or s.engineers[id]
+    return member and member.agent
+  end)
+end)
+script.on_event(defines.events.on_gui_closed, panel.on_closed)
+script.on_nth_tick(30, function()
+  local roster
+  for _, player in pairs(game.connected_players) do
+    if panel.is_open(player) then
+      roster = roster or operations.list_engineers().engineers
+      panel.refresh(player, roster)
+    end
+  end
+end)
 script.on_event(defines.events.on_tick, function() each_engineer(agent.tick) end)
 script.on_event(defines.events.on_entity_died, function(event)
   each_engineer(agent.entity_died, event)

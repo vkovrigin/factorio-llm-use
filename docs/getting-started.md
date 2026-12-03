@@ -1,5 +1,10 @@
 # Getting started
 
+Open **AI Engineers** from the in-game toolbar to see the engineers on your force.
+The roster shows each engineer's name, color, surface, position and current action.
+Click a name to open the map at that engineer on charted terrain. On Space
+Exploration surfaces, navigation uses its native Remote View where available.
+
 This guide sets up a local server from a **copy of your existing world**, connects
 an MCP assistant, and explains how to save and resume. The assistant has its own
 character; it does not take over your mouse, keyboard or human player.
@@ -42,7 +47,7 @@ uv sync --frozen
 uv run python scripts/package_mod.py
 ```
 
-The mod ZIP is `dist/factorio_llm_use_0.1.4.zip`. Leave it zipped.
+The mod ZIP is `dist/factorio_llm_use_0.1.5.zip`. Leave it zipped.
 
 ## 2. Prepare your world and human client
 
@@ -60,7 +65,7 @@ and server on the same mod version.
 ### Windows
 
 ```powershell
-Copy-Item -LiteralPath ".\dist\factorio_llm_use_0.1.4.zip" `
+Copy-Item -LiteralPath ".\dist\factorio_llm_use_0.1.5.zip" `
   -Destination "$env:APPDATA\Factorio\mods\"
 ```
 
@@ -69,7 +74,7 @@ Copy-Item -LiteralPath ".\dist\factorio_llm_use_0.1.4.zip" `
 ```sh
 FACTORIO_USER="$HOME/.factorio"
 mkdir -p "$FACTORIO_USER/mods"
-cp dist/factorio_llm_use_0.1.4.zip "$FACTORIO_USER/mods/"
+cp dist/factorio_llm_use_0.1.5.zip "$FACTORIO_USER/mods/"
 ```
 
 ### macOS
@@ -77,7 +82,7 @@ cp dist/factorio_llm_use_0.1.4.zip "$FACTORIO_USER/mods/"
 ```sh
 FACTORIO_USER="$HOME/Library/Application Support/factorio"
 mkdir -p "$FACTORIO_USER/mods"
-cp dist/factorio_llm_use_0.1.4.zip "$FACTORIO_USER/mods/"
+cp dist/factorio_llm_use_0.1.5.zip "$FACTORIO_USER/mods/"
 ```
 
 These are the [standard user-data locations](https://wiki.factorio.com/Application_directory).

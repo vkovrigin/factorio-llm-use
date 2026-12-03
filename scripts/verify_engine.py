@@ -48,7 +48,7 @@ class McpClient:
             {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
-                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.4"},
+                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.5"},
             },
         )
         self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -424,7 +424,42 @@ def run(args):
     for source in Path(args.mods).iterdir():
         if source.is_file():
             shutil.copy2(source, root / "mods" / source.name)
-    shutil.copytree(PROJECT / "mod/factorio_llm_use_0.1.4", root / "mods/factorio_llm_use_0.1.4")
+    shutil.copytree(PROJECT / "mod/factorio_llm_use_0.1.5", root / "mods/factorio_llm_use_0.1.5")
+    if args.panel_only:
+        control = root / "mods/factorio_llm_use_0.1.5/control.lua"
+        with control.open("a", encoding="utf-8") as stream:
+            stream.write("""
+local probe_mod_gui = require('mod-gui')
+remote.add_interface('llm_panel_probe', {
+  step = function(player_index, step)
+    local player = game.get_player(player_index)
+    local function roster() return operations.list_engineers().engineers end
+    local function character(id) return engineer(state(), id).agent end
+    panel.ensure_button(player)
+    if step == 'open' then
+      local button = probe_mod_gui.get_button_flow(player).factorio_llm_use_open_engineers
+      panel.click({element=button,player_index=player_index}, roster, character)
+    elseif step == 'refresh' then
+      panel.refresh(player, roster())
+    elseif step == 'map' then
+      local frame = player.gui.screen.factorio_llm_use_engineers
+      local row = frame.llm_body.llm_rows.factorio_llm_use_show_engineer_default
+      panel.click({element=row,player_index=player_index}, roster, character)
+    end
+    local frame = player.gui.screen.factorio_llm_use_engineers
+    local rows = frame and frame.llm_body.llm_rows
+    local a = character('default')
+    return {open=frame~=nil, name=rows and rows.factorio_llm_use_show_engineer_default.caption,
+      second=rows and rows.factorio_llm_use_show_engineer_panel_second and rows.factorio_llm_use_show_engineer_panel_second.caption,
+      location=rows and rows.location_default.caption, action=rows and rows.action_default.caption,
+      color=rows and rows.color_default.style.font_color, surface=player.surface.name,
+      position=player.position, physical_position=player.physical_position,
+      physical_surface=player.physical_surface.name, expected=a.position, target=a.surface.name,
+      charted=player.force.is_chunk_charted(a.surface,{math.floor(a.position.x/32),math.floor(a.position.y/32)}),
+      remote=player.controller_type==defines.controllers.remote}
+  end
+})
+""")
     mods = json.loads((root / "mods/mod-list.json").read_text(encoding="utf-8-sig"))
     mods["mods"] = [m for m in mods["mods"] if m["name"] != "factorio_llm_use"]
     mods["mods"].append({"name": "factorio_llm_use", "enabled": True})
@@ -525,6 +560,69 @@ def run(args):
     try:
         process = start(copied_save)
         mcp = McpClient(password, args.rcon_port, root)
+        if args.panel_only:
+
+            def probe(step):
+                return lua(f"""local players=game.players; local player=assert(players[1], 'Save needs a player')
+                  local result=remote.call('llm_panel_probe','step',player.index,'{step}')
+                  rcon.print(helpers.table_to_json(result))""")
+
+            mcp.tool("configure_engineer", label="Panel Test", color={"r": 0.1, "g": 0.5, "b": 0.8})
+            before = probe("open")
+            check(
+                "the roster opens and shows the actual engineer name, RGB, location and status",
+                before["open"]
+                and before["name"] == "Panel Test"
+                and abs(before["color"]["b"] - 0.8) < 0.01
+                and before["target"] in json.dumps(before["location"])
+                and before["action"] == ["llm-engineers.idle"],
+            )
+            mcp.tool("wait_for_arrival", destination="panel-test-unreachable")
+            during = probe("refresh")
+            check(
+                "an open roster updates when an engineer starts working",
+                "action-travel" in json.dumps(during["action"]),
+            )
+            mcp.tool("create_engineer", engineer_id="panel_second", label="Second Engineer")
+            check(
+                "an open roster adds another engineer",
+                probe("refresh")["second"] == "Second Engineer",
+            )
+            mcp.tool("cancel_action")
+            check("engineer is in a charted sector for navigation", before["charted"])
+            after = probe("map")
+            check(
+                "clicking the row centres the map without moving the player character",
+                not after["open"]
+                and after["remote"]
+                and after["surface"] == after["target"]
+                and after["position"] == after["expected"]
+                and after["physical_position"] == before["physical_position"]
+                and after["physical_surface"] == before["physical_surface"],
+            )
+            orbit = lua("""local a=remote.call('factorio_llm_use','get_agent')
+              local s=game.surfaces['Nauvis Orbit']
+              if s then
+                a.force.chart(s,{{-32,-32},{32,32}})
+                a.teleport({0,0},s)
+              end
+              rcon.print(helpers.table_to_json({available=s~=nil}))""")
+            if orbit["available"]:
+                orbit_before = probe("open")
+                deadline = time.monotonic() + 10
+                while not orbit_before["charted"] and time.monotonic() < deadline:
+                    time.sleep(0.2)
+                    orbit_before = probe("refresh")
+                orbit_after = probe("map")
+                check(
+                    "the panel opens Space Exploration remote view on another surface",
+                    orbit_after["remote"]
+                    and orbit_after["surface"] == "Nauvis Orbit"
+                    and orbit_after["position"] == orbit_after["expected"]
+                    and orbit_after["physical_surface"] == before["physical_surface"],
+                )
+            report["passed"] = True
+            return
         if args.coop_only or args.crew_only:
 
             def save(name):
@@ -866,6 +964,9 @@ if __name__ == "__main__":
     parser.add_argument("--game-port", type=int, default=34200)
     parser.add_argument("--rcon-port", type=int, default=27077)
     scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument(
+        "--panel-only", action="store_true", help="Verify the in-game engineer roster"
+    )
     scenario.add_argument("--crew-only", action="store_true", help="Verify multiple engineers")
     scenario.add_argument(
         "--coop-only", action="store_true", help="Verify the blueprint handoff and session restart"
