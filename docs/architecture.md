@@ -48,7 +48,8 @@ guarantee. Long-running actions return IDs instead of holding the RCON call open
 ## Blueprints and construction
 
 Library references use `game/<index>`, `player/<player-index>/<record-index>` and
-nested `/child-index` suffixes. Captures/imports use `stored/<slot>`. Plans freeze
+nested `/child-index` suffixes. The engineer's inventory uses `agent/<slot>`.
+Captures and imports use `stored/<slot>`. Plans freeze
 independent copies of each source blueprint, preserving user library records.
 
 Footprint/site tools provide geometry and terrain screening, not a guarantee that

@@ -271,8 +271,7 @@ uv run python scripts/start_server.py --factorio "$FACTORIO_BIN" --resume
 
 Resume selects the most recently modified ZIP under `.runtime/data/saves/`, or
 `.runtime/session.zip` if no later saves exist. Keep the same game and mod versions.
-The Unix launcher reuses the copied mod snapshot when resuming. The Windows launcher
-copies files from `-SourceMods` again; use the same source directory on later starts.
+Both launchers reuse the copied mod snapshot when resuming.
 
 To continue in single-player, stop the server, copy the completed `session-*.zip`
 printed by the save command into your normal Factorio `saves` directory, and load

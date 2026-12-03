@@ -18,6 +18,12 @@ local function stop(s, status, detail)
     s.agent.walking_state = {walking = false, direction = defines.direction.north}
     s.agent.mining_state = {mining = false}
     s.agent.shooting_state = {state = defines.shooting.not_shooting, position = s.agent.position}
+    if s.action and s.action.type == "craft" and status ~= "succeeded" then
+      local queue = s.agent.crafting_queue or {}
+      for i = #queue, 1, -1 do
+        s.agent.cancel_crafting{index = i, count = queue[i].count}
+      end
+    end
   end
   if s.action then
     s.action.status, s.action.detail = status, detail
@@ -109,13 +115,20 @@ local function target(s, p)
   return entity, character
 end
 
-local function begin(s, kind, p)
+local function new_action(s, kind, p)
   assert(not s.action, "Another action is running; inspect or cancel it first")
+  local timeout = p.timeout or 120
+  assert(type(timeout) == "number" and timeout > 0 and timeout < math.huge,
+    "timeout must be a positive finite duration")
+  return {type = kind, status = "running", started_tick = game.tick,
+    deadline = game.tick + 60 * timeout}
+end
+
+local function start_action(s, action)
   s.next_action = (s.next_action or 0) + 1
-  local action = {id = tostring(s.next_action), type = kind, status = "running",
-                  started_tick = game.tick, deadline = game.tick + 60 * (p.timeout or 120)}
+  action.id = tostring(s.next_action)
   s.action = action
-  return action
+  return {action_id = action.id, status = action.status}
 end
 
 M.operations.agent_status = function(s)
@@ -132,15 +145,16 @@ M.operations.move_to = function(s, p)
   local a = alive(s)
   assert(not p.surface or p.surface == a.surface.name, "Movement cannot teleport between surfaces")
   assert(type(p.x) == "number" and type(p.y) == "number", "A numeric x/y position is required")
-  local action = begin(s, "move", p)
+  local action = new_action(s, "move", p)
   action.goal, action.within = {x = p.x, y = p.y}, p.within or 0.5
-  assert(action.within > 0, "within must be positive")
+  assert(type(action.within) == "number" and action.within > 0 and action.within < math.huge,
+    "within must be positive and finite")
   action.path_request = a.surface.request_path{
     bounding_box = a.prototype.collision_box, collision_mask = a.prototype.collision_mask,
     start = a.position, goal = action.goal, force = a.force, radius = action.within,
     entity_to_ignore = a, pathfind_flags = {prefer_straight_paths = true}
   }
-  return {action_id = action.id, status = action.status}
+  return start_action(s, action)
 end
 
 function M.path_finished(s, e)
@@ -154,23 +168,24 @@ end
 M.operations.mine_entity = function(s, p)
   local e, a = target(s, p)
   assert(e.force == a.force or e.force.name == "neutral", "Cannot mine another force's entity")
-  local action = begin(s, "mine", p)
+  local action = new_action(s, "mine", p)
   action.target, action.count = e, p.count or 1
   action.start_count = a.get_main_inventory().get_item_count()
-  return {action_id = action.id, status = "running"}
+  return start_action(s, action)
 end
 
 M.operations.craft = function(s, p)
   local a = alive(s)
-  assert(not s.action, "Another action is running")
+  local action = new_action(s, "craft", p)
   assert(a.force.recipes[p.recipe] and a.force.recipes[p.recipe].enabled, "Recipe is unavailable")
   local count = p.count or 1
   assert(count > 0 and count % 1 == 0, "count must be a positive integer")
   local queued = a.begin_crafting{recipe = p.recipe, count = count, quality = p.quality}
   assert(queued > 0, "Missing crafting ingredients")
-  local action = begin(s, "craft", p)
   action.recipe, action.count = p.recipe, queued
-  return {action_id = action.id, queued = queued}
+  local result = start_action(s, action)
+  result.queued = queued
+  return result
 end
 
 M.operations.action_status = function(s, p)
@@ -185,12 +200,7 @@ M.operations.action_status = function(s, p)
 end
 
 M.operations.cancel_action = function(s)
-  local a = alive(s)
-  if s.action and s.action.type == "craft" then
-    while a.crafting_queue and #a.crafting_queue > 0 do
-      a.cancel_crafting{index = 1, count = a.crafting_queue[1].count}
-    end
-  end
+  alive(s)
   stop(s, "cancelled", "Cancelled by caller")
   return {status = "cancelled"}
 end
@@ -242,13 +252,41 @@ M.operations.transfer_items = function(s, p)
   if p.direction == "from_entity" then source, destination = entity_inv, agent_inv
   else assert(p.direction == "to_entity", "direction must be to_entity or from_entity") end
   assert(type(p.count) == "number" and p.count > 0 and p.count % 1 == 0, "Invalid count")
-  local stack = {name = p.item, quality = p.quality or "normal", count = p.count}
-  local removed = source.remove(stack)
-  stack.count = removed
-  local inserted = removed > 0 and destination.insert(stack) or 0
-  if inserted < removed then stack.count = removed - inserted source.insert(stack) end
-  return {transferred = inserted, source_count = source.get_item_count(stack),
-          destination_count = destination.get_item_count(stack)}
+  assert(source ~= destination, "Source and destination are the same inventory")
+  assert(prototypes.item[p.item], "Unknown item prototype")
+  local quality = p.quality or "normal"
+  assert(prototypes.quality[quality], "Unknown quality prototype")
+  local item = {name = p.item, quality = quality}
+  local transferred, temporary = 0, nil
+  for i = 1, #source do
+    if transferred == p.count then break end
+    local stack = source[i]
+    if stack.valid_for_read and stack.name == item.name and stack.quality.name == quality then
+      local amount = math.min(stack.count, p.count - transferred)
+      local candidate = stack
+      if amount < stack.count then
+        temporary = temporary or game.create_inventory(2)
+        local copy = temporary[1]
+        assert(copy.set_stack(stack), "Could not copy the source stack")
+        candidate = temporary[2]
+        assert(candidate.transfer_stack(copy, amount), "Could not split the source stack")
+      end
+      local inserted = destination.insert(candidate)
+      transferred = transferred + inserted
+      if inserted == stack.count then stack.clear()
+      elseif inserted > 0 then
+        temporary = temporary or game.create_inventory(2)
+        local removed = temporary[1]
+        removed.clear()
+        assert(removed.transfer_stack(stack, inserted), "Could not remove the inserted items")
+        removed.clear()
+      end
+      if candidate ~= stack then candidate.clear() end
+    end
+  end
+  if temporary then temporary.destroy() end
+  return {transferred = transferred, source_count = source.get_item_count(item),
+          destination_count = destination.get_item_count(item)}
 end
 
 M.operations.configure_entity = function(s, p)
@@ -266,10 +304,11 @@ M.operations.configure_entity = function(s, p)
 end
 
 M.operations.shoot_at = function(s, p)
-  local action = begin(s, "shoot", p)
+  alive(s)
+  local action = new_action(s, "shoot", p)
   action.goal = assert(p.position, "position is required")
   action.deadline = game.tick + 60 * math.min(p.seconds or 2, 30)
-  return {action_id = action.id, status = "running"}
+  return start_action(s, action)
 end
 
 function M.tick(s)
@@ -288,7 +327,6 @@ function M.tick(s)
   if not action then return end
   local a = s.agent
   if game.tick - (s.heartbeat or action.started_tick) > 600 then
-    if action.type == "craft" then M.operations.cancel_action(s) end
     stop(s, "cancelled", "Controller heartbeat expired") return
   end
   if game.tick > action.deadline then

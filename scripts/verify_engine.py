@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import queue
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import zipfile
 from datetime import datetime
 from pathlib import Path
 from uuid import uuid4
@@ -96,8 +98,172 @@ class McpClient:
         self.error_file.close()
 
 
+def verify_coop(mcp, bridge, lua, check, restart, save):
+    surface = "llm-use-coop-test"
+    status = mcp.tool("get_agent_status")
+    try:
+        mcp.tool("move_to", x=status["position"]["x"], y=status["position"]["y"], within=0)
+    except RuntimeError as error:
+        assert "within must be positive" in str(error), str(error)
+    else:
+        raise AssertionError("Invalid movement was accepted")
+    check(
+        "rejected movement leaves no running action",
+        mcp.tool("get_action_status")["status"] != "running",
+    )
+
+    lua("""local a=remote.call('factorio_llm_use','get_agent')
+local s=game.create_surface('llm-use-coop-test',{width=128,height=128,autoplace_controls={}})
+s.request_to_generate_chunks({0,0},2); s.force_generate_chunk_requests()
+for _,e in pairs(s.find_entities_filtered{area={{-32,-32},{32,32}}}) do e.destroy() end
+local tiles={} for x=-32,31 do for y=-32,31 do tiles[#tiles+1]={name='grass-1',position={x,y}} end end
+s.set_tiles(tiles); a.teleport({8,3},s); a.force.chart(s,{{-32,-32},{32,32}})
+local function build(name, position, direction)
+  return assert(s.create_entity{name=name,position=position,force=a.force,direction=direction})
+end
+local template=build('assembling-machine-2',{-16.5,-15.5}); template.set_recipe('iron-gear-wheel')
+build('steel-chest',{-19.5,-15.5}); build('steel-chest',{-13.5,-15.5})
+for _,x in ipairs({-18.5,-14.5}) do
+  local arm=build('inserter',{x,-15.5},defines.direction.east)
+  if arm.drop_position.x < arm.pickup_position.x then arm.direction=defines.direction.west end
+end
+local donor=build('steel-chest',{5.5,5.5}); local stock=donor.get_inventory(defines.inventory.chest)
+local bp=stock[1]; bp.set_stack('blueprint')
+bp.create_blueprint{surface=s,force=a.force,area={{-21,-18},{-12,-13}}}; bp.label='Coop gear cell'
+for _,item in ipairs({{'steel-chest',2},{'inserter',2},{'assembling-machine-2',1},{'iron-plate',80}}) do
+  assert(stock.insert{name=item[1],count=item[2]}==item[2])
+end
+build('passive-provider-chest',{8.5,5.5})
+build('substation',{12,-3})
+local power=build('electric-energy-interface',{12,-7})
+power.electric_buffer_size=100000000; power.energy=100000000; power.power_production=100000000
+local port=build('roboport',{17,0}); port.energy=port.electric_buffer_size
+assert(port.get_inventory(defines.inventory.roboport_robot).insert{name='construction-robot',count=5}==5)
+rcon.print(helpers.table_to_json({contents=bp.get_blueprint_entity_count()}))""")
+
+    def transfer(item, count, direction, name, x, y):
+        return mcp.tool(
+            "transfer_items",
+            item=item,
+            count=count,
+            direction=direction,
+            name=name,
+            position={"x": x, "y": y},
+            surface=surface,
+            inventory="chest",
+        )
+
+    transfer("iron-plate", 80, "from_entity", "steel-chest", 5.5, 5.5)
+    craft = bridge.call("craft", {"recipe": "iron-gear-wheel", "count": 30, "timeout": 0.1})[
+        "result"
+    ]
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        outcome = mcp.tool("get_action_status", action_id=craft["action_id"])
+        if outcome["status"] != "running":
+            break
+        time.sleep(0.1)
+    inventory = mcp.tool("get_agent_status")
+    check(
+        "craft timeout cancels the native queue and returns ingredients",
+        outcome["status"] == "failed"
+        and not inventory.get("crafting_queue")
+        and any(i["name"] == "iron-plate" and i["count"] == 80 for i in inventory["inventory"]),
+    )
+
+    exchange = transfer("blueprint", 1, "from_entity", "steel-chest", 5.5, 5.5)
+    catalog = mcp.tool("blueprint_catalog", query="Coop gear cell")
+    blueprint = next(b for b in catalog["blueprints"] if b["ref"].startswith("agent/"))
+    inspected = mcp.tool("inspect_blueprint", ref=blueprint["ref"], include_entities=True)
+    check(
+        "physical blueprint handoff preserves its label, five entities and recipe",
+        exchange["transferred"] == 1
+        and exchange["source_count"] == 0
+        and inspected["label"] == "Coop gear cell"
+        and len(inspected["entities"]) == 5
+        and any(e.get("recipe") == "iron-gear-wheel" for e in inspected["entities"]),
+    )
+    lua("""local s=game.surfaces['llm-use-coop-test']
+local chest=s.find_entity('passive-provider-chest',{8.5,5.5})
+chest.get_inventory(defines.inventory.chest).set_bar(1); rcon.print('true')""")
+    refused = transfer("blueprint", 1, "to_entity", "passive-provider-chest", 8.5, 5.5)
+    after_refusal = mcp.tool("inspect_blueprint", ref=blueprint["ref"], include_entities=True)
+    check(
+        "a blocked destination leaves the original blueprint intact",
+        refused["transferred"] == 0 and inspected == after_refusal,
+    )
+    lua("""local s=game.surfaces['llm-use-coop-test']
+local chest=s.find_entity('passive-provider-chest',{8.5,5.5})
+chest.get_inventory(defines.inventory.chest).set_bar(); rcon.print('true')""")
+
+    for item, count in (("steel-chest", 2), ("inserter", 2), ("assembling-machine-2", 1)):
+        assert transfer(item, count, "from_entity", "steel-chest", 5.5, 5.5)["transferred"] == count
+        assert (
+            transfer(item, count, "to_entity", "passive-provider-chest", 8.5, 5.5)["transferred"]
+            == count
+        )
+    plan = mcp.tool(
+        "create_plan",
+        surface=surface,
+        components=[{"ref": blueprint["ref"], "position": {"x": 8, "y": 0}}],
+    )
+    applied = mcp.tool("apply_plan", plan_id=plan["id"], mode="ghosts")
+    check(
+        "engineer placed all five construction ghosts from the accepted blueprint",
+        applied["created_ghosts"] == 5,
+    )
+
+    def live_cell():
+        return lua("""local s=game.surfaces['llm-use-coop-test']
+local area={{3,-3},{13,2}}; local out={chests={},inserters=0,assemblers=0}
+for _,e in pairs(s.find_entities_filtered{area=area,force='player'}) do
+  if e.name=='steel-chest' then out.chests[#out.chests+1]={position=e.position,gears=e.get_item_count('iron-gear-wheel')}
+  elseif e.name=='assembling-machine-2' then out.assemblers=out.assemblers+1
+  elseif e.name=='inserter' then out.inserters=out.inserters+1 end
+end
+table.sort(out.chests,function(a,b) return a.position.x < b.position.x end)
+rcon.print(helpers.table_to_json(out))""")
+
+    deadline = time.monotonic() + 40
+    while time.monotonic() < deadline:
+        before = live_cell()
+        if len(before["chests"]) == 2 and before["inserters"] == 2 and before["assemblers"] == 1:
+            break
+        time.sleep(0.3)
+    else:
+        raise AssertionError(f"Native robots did not finish the cell: {before}")
+    check("native construction robots built five real entities")
+
+    saved_inventory = mcp.tool("get_agent_status")["inventory"]
+    mcp = restart("coop-built")
+    restored = mcp.tool("get_agent_status")
+    check(
+        "agent identity, inventory and applied plan survive restarting Factorio and MCP",
+        restored["unit_number"] == status["unit_number"]
+        and restored["inventory"] == saved_inventory
+        and mcp.tool("inspect_plan", plan_id=plan["id"])["status"] == "applied",
+    )
+    position = before["chests"][0]["position"]
+    check(
+        "restored engineer supplies the input chest",
+        transfer("iron-plate", 24, "to_entity", "steel-chest", position["x"], position["y"])[
+            "transferred"
+        ]
+        == 24,
+    )
+    deadline = time.monotonic() + 25
+    while time.monotonic() < deadline:
+        production = live_cell()
+        if production["chests"][1]["gears"] >= 3:
+            break
+        time.sleep(0.3)
+    check("the resumed factory produces and delivers gears", production["chests"][1]["gears"] >= 3)
+    return save("coop-completed")
+
+
 def run(args):
-    root = PROJECT / ".runtime" / ("verify-" + datetime.now().strftime("%Y%m%d-%H%M%S"))
+    timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    root = PROJECT / ".runtime" / f"verify-{timestamp}-{uuid4().hex[:8]}"
     (root / "data/saves").mkdir(parents=True)
     (root / "mods").mkdir()
     for source in Path(args.mods).iterdir():
@@ -110,6 +276,8 @@ def run(args):
     (root / "mods/mod-list.json").write_text(json.dumps(mods), encoding="utf-8")
     copied_save = root / "source-copy.zip"
     shutil.copy2(args.save, copied_save)
+    with copied_save.open("rb") as original:
+        source_digest = hashlib.file_digest(original, "sha256").hexdigest()
     executable = Path(args.factorio).resolve()
     read_data = executable.parents[2] / "data"
     config = root / "config.ini"
@@ -202,6 +370,41 @@ def run(args):
     try:
         process = start(copied_save)
         mcp = McpClient(password, args.rcon_port, root)
+        if args.coop_only:
+
+            def save(name):
+                bridge.command("/server-save " + name)
+                saved = root / "data/saves" / (name + ".zip")
+                deadline = time.monotonic() + 30
+                while time.monotonic() < deadline:
+                    try:
+                        with zipfile.ZipFile(saved) as archive:
+                            if archive.testzip() is None:
+                                return saved
+                    except (OSError, zipfile.BadZipFile):
+                        pass
+                    time.sleep(0.2)
+                raise TimeoutError(f"Native save {name} did not complete")
+
+            def restart(name):
+                nonlocal process, mcp
+                saved = save(name)
+                mcp.close()
+                mcp = None
+                process.terminate()
+                process.wait(timeout=10)
+                process = start(saved)
+                mcp = McpClient(password, args.rcon_port, root)
+                return mcp
+
+            report["completed_save"] = str(verify_coop(mcp, bridge, lua, check, restart, save))
+            with Path(args.save).open("rb") as original:
+                check(
+                    "source save SHA-256 is unchanged",
+                    hashlib.file_digest(original, "sha256").hexdigest() == source_digest,
+                )
+            report["passed"] = True
+            return
         report["tool_count"] = len(mcp.request("tools/list", {})["tools"])
         check("MCP initialization and tool discovery", report["tool_count"] >= 25)
         status = mcp.tool("get_agent_status")
@@ -214,12 +417,15 @@ def run(args):
         catalog = mcp.tool("blueprint_catalog", query="RAILS")
         report["rail_book_matches"] = catalog["total"]
         check("player blueprint library read")
-        if catalog["total"]:
-            exact_book = next(
+        exact_book = next(
+            (
                 entry
                 for entry in catalog["blueprints"]
                 if entry.get("label") == "RAILS" and entry["kind"] == "book"
-            )
+            ),
+            None,
+        )
+        if exact_book:
             ref = exact_book["ref"]
             book = mcp.tool("blueprint_catalog", ref=ref)
             check("nested rail book enumeration", book["total"] > 1)
@@ -501,4 +707,7 @@ if __name__ == "__main__":
     parser.add_argument("--mods", required=True)
     parser.add_argument("--game-port", type=int, default=34200)
     parser.add_argument("--rcon-port", type=int, default=27077)
+    parser.add_argument(
+        "--coop-only", action="store_true", help="Verify the blueprint handoff and session restart"
+    )
     run(parser.parse_args())

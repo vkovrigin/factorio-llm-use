@@ -21,26 +21,46 @@ if (Test-Path -LiteralPath $pidFile) {
 $exePath = (Resolve-Path -LiteralPath $FactorioExe).Path
 if (-not $Resume -and -not $Save) { throw 'Provide -Save for a new session or -Resume for an existing one.' }
 $gameData = Join-Path (Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $exePath))) 'data'
-New-Item -ItemType Directory -Path $runtimeRoot, $dataRoot, $modRoot, (Join-Path $dataRoot 'saves') -Force | Out-Null
-Get-ChildItem -LiteralPath $SourceMods -File | Copy-Item -Destination $modRoot
-$python = Join-Path $projectRoot '.venv\Scripts\python.exe'
-if (-not (Test-Path -LiteralPath $python)) { throw 'Run uv sync first.' }
-& $python (Join-Path $PSScriptRoot 'package_mod.py') | Out-Null
-Copy-Item -LiteralPath (Join-Path $projectRoot 'dist\factorio_llm_use_0.1.1.zip') -Destination $modRoot
+$savesRoot = Join-Path $dataRoot 'saves'
 $modListPath = Join-Path $modRoot 'mod-list.json'
-$modList = Get-Content -LiteralPath $modListPath -Raw | ConvertFrom-Json
-$modList.mods = @($modList.mods | Where-Object { $_.name -ne 'factorio_llm_use' }) + @(@{name='factorio_llm_use';enabled=$true})
-$modList | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $modListPath -Encoding utf8
 $sessionSave = Join-Path $runtimeRoot 'session.zip'
+$lastSessionSave = if (Test-Path -LiteralPath $savesRoot) {
+    Get-ChildItem -LiteralPath $savesRoot -Filter '*.zip' -File | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+}
 if ($Resume) {
-    $lastSessionSave = Get-ChildItem -LiteralPath (Join-Path $dataRoot 'saves') -Filter '*.zip' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     if ($lastSessionSave) { $sessionSave = $lastSessionSave.FullName }
-    elseif (-not (Test-Path -LiteralPath $sessionSave)) { throw 'No session exists to resume.' }
+    if (-not (Test-Path -LiteralPath $sessionSave -PathType Leaf) -or -not (Test-Path -LiteralPath $modListPath -PathType Leaf)) {
+        throw 'No complete session exists to resume.'
+    }
 } else {
-    if (Test-Path -LiteralPath $sessionSave) {
+    if ($lastSessionSave -or (Test-Path -LiteralPath $sessionSave)) {
         throw 'A session save already exists. Use -Resume; the session will not be overwritten.'
     }
     $savePath = (Resolve-Path -LiteralPath $Save).Path
+    $sourceModPath = (Resolve-Path -LiteralPath $SourceMods).Path
+    $sourceModPrefix = $sourceModPath.TrimEnd('\', '/') + '\'
+    $runtimePrefix = $runtimeRoot.TrimEnd('\', '/') + '\'
+    if ($runtimePrefix.StartsWith($sourceModPrefix, [StringComparison]::OrdinalIgnoreCase) -or
+        $sourceModPrefix.StartsWith($runtimePrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'The source mods and runtime directories must not overlap.'
+    }
+    if (Test-Path -LiteralPath $modRoot) {
+        throw 'A mod snapshot already exists. Preserve it before starting a new session.'
+    }
+    $python = Join-Path $projectRoot '.venv\Scripts\python.exe'
+    if (-not (Test-Path -LiteralPath $python)) { throw 'Run uv sync first.' }
+    & $python (Join-Path $PSScriptRoot 'package_mod.py') | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Packaging the Factorio mod failed.' }
+    New-Item -ItemType Directory -Path $runtimeRoot, $dataRoot, $modRoot, $savesRoot -Force | Out-Null
+    Get-ChildItem -LiteralPath $sourceModPath -Force | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination $modRoot -Recurse
+    }
+    Copy-Item -LiteralPath (Join-Path $projectRoot 'dist\factorio_llm_use_0.1.1.zip') -Destination $modRoot
+    $modList = if (Test-Path -LiteralPath $modListPath -PathType Leaf) {
+        Get-Content -LiteralPath $modListPath -Raw | ConvertFrom-Json
+    } else { @{mods = @(@{name='base';enabled=$true})} }
+    $modList.mods = @($modList.mods | Where-Object { $_.name -ne 'factorio_llm_use' }) + @(@{name='factorio_llm_use';enabled=$true})
+    $modList | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $modListPath -Encoding utf8
     Copy-Item -LiteralPath $savePath -Destination $sessionSave
 }
 $passwordFile = Join-Path $runtimeRoot 'rcon-password.txt'

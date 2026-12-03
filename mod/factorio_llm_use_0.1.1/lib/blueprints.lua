@@ -36,6 +36,10 @@ local function resolve(s, ref)
   local record, index
   if parts[1] == "stored" then record, index = owned(s)[tonumber(parts[2])], 3
   elseif parts[1] == "game" then record, index = game.blueprints[tonumber(parts[2])], 3
+  elseif parts[1] == "agent" then
+    local inventory = s.agent and s.agent.valid and s.agent.get_main_inventory()
+    assert(inventory, "The AI character has no available inventory")
+    record, index = inventory[tonumber(parts[2])], 3
   elseif parts[1] == "player" then
     local player = assert(game.get_player(tonumber(parts[2])), "Player no longer exists")
     record, index = player.blueprints[tonumber(parts[3])], 4
@@ -92,6 +96,10 @@ M.operations.blueprint_catalog = function(s, p)
     end
     local inv = owned(s)
     for i = 1, #inv do visit(inv[i], "stored/" .. i, output, p.query, recursive) end
+    local agent_inv = s.agent and s.agent.valid and s.agent.get_main_inventory()
+    if agent_inv then
+      for i = 1, #agent_inv do visit(agent_inv[i], "agent/" .. i, output, p.query, recursive) end
+    end
   end
   table.sort(output, function(a, b) return a.ref < b.ref end)
   local result, offset, limit = {}, p.offset or 0, math.min(p.limit or 100, 1000)

@@ -95,6 +95,18 @@ proprietary game binary. The Unix process test launches a small fixture executab
 that consumes the generated configuration, not Factorio. Linux/macOS gameplay and
 native game shutdown on those platforms have not been verified. A passed local
 engine suite must not be reported as a hosted engine run.
+
+## Blueprint handoff and cooperative restart
+
+Pass `--coop-only` to `scripts/verify_engine.py` to run the focused cooperative
+scenario on an isolated copy. The test hands the engineer a physical blueprint
+through a chest, checks that a blocked transfer preserves the blueprint, and
+uses an ordinary provider chest and construction robots to assemble a five-entity
+gear cell. It restarts Factorio and the MCP process from a verified native save,
+restores the same engineer and construction plan, and supplies iron plates through
+MCP. The test reads the finished gears from the output chest through the engine.
+The final save and report are stored in the ignored verification directory.
+
 ## Respawn regression coverage
 
 `scripts/verify_respawn_offline.py` launches disposable engine copies under
