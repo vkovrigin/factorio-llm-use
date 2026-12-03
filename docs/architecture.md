@@ -99,6 +99,16 @@ An overlay preview creates no construction ghosts. Ghost application is explicit
 requested and can trigger normal robot construction. Ordinary individual placement
 consumes real inventory items and discovers any installed item placement prototype.
 
+`observe` reads an area or a list of entity references. A `fields` list requests
+only the necessary fields and includes a reusable reference in each row. Reference
+lookups report missing entries by input index. The result includes the game tick.
+
+`preview_plan` can run with `draw=false` and returns a page of independent placement
+checks. It distinguishes geometry matches to buildings or ghosts, placeable entities,
+blocked positions and positions it cannot verify. Tile work, snap-to-grid placement,
+overlap between planned entities and settings on existing structures require separate
+verification. The normal Factorio blueprint placement remains authoritative.
+
 ## Compatibility boundaries
 
 No entity-name whitelist is used. Special mechanics still need engine-aware operations:

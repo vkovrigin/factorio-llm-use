@@ -48,7 +48,7 @@ class McpClient:
             {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
-                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.5"},
+                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.6"},
             },
         )
         self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -424,9 +424,9 @@ def run(args):
     for source in Path(args.mods).iterdir():
         if source.is_file():
             shutil.copy2(source, root / "mods" / source.name)
-    shutil.copytree(PROJECT / "mod/factorio_llm_use_0.1.5", root / "mods/factorio_llm_use_0.1.5")
+    shutil.copytree(PROJECT / "mod/factorio_llm_use_0.1.6", root / "mods/factorio_llm_use_0.1.6")
     if args.panel_only:
-        control = root / "mods/factorio_llm_use_0.1.5/control.lua"
+        control = root / "mods/factorio_llm_use_0.1.6/control.lua"
         with control.open("a", encoding="utf-8") as stream:
             stream.write("""
 local probe_mod_gui = require('mod-gui')
@@ -560,6 +560,104 @@ remote.add_interface('llm_panel_probe', {
     try:
         process = start(copied_save)
         mcp = McpClient(password, args.rcon_port, root)
+        if args.inspection_only:
+            arena = "llm-use-inspection-test"
+            fixture = lua("""local s=game.create_surface('llm-use-inspection-test',{width=128,height=128,autoplace_controls={}})
+s.request_to_generate_chunks({0,0},2); s.force_generate_chunk_requests()
+for _,e in pairs(s.find_entities_filtered{area={{-32,-32},{32,32}}}) do e.destroy() end
+local tiles={} for x=-32,31 do for y=-32,31 do tiles[#tiles+1]={name='grass-1',position={x,y}} end end
+s.set_tiles(tiles); local force=game.forces.player; force.chart(s,{{-32,-32},{32,32}})
+local chests={}; for _,p in ipairs({{-20.5,-20.5},{-16.5,-20.5},{-20.5,-15.5},{-16.5,-15.5}}) do
+  local e=s.create_entity{name='steel-chest',position=p,force=force}
+  chests[#chests+1]=e.position
+end
+local machine=s.create_entity{name='assembling-machine-2',position={-9.5,-9.5},force=force}
+machine.set_recipe('iron-gear-wheel')
+rcon.print(helpers.table_to_json({chests=chests,machine=machine.unit_number}))""")
+            projected = mcp.tool(
+                "observe",
+                surface=arena,
+                area={"left_top": {"x": -12, "y": -12}, "right_bottom": {"x": -7, "y": -7}},
+                fields=["recipe"],
+            )
+            check(
+                "area observation projects selected fields and returns reusable references",
+                set(projected["entities"][0]) == {"recipe", "ref"}
+                and projected["entities"][0]["recipe"] == "iron-gear-wheel"
+                and projected["entities"][0]["ref"]["unit_number"] == fixture["machine"],
+            )
+            refs = [
+                projected["entities"][0]["ref"],
+                {"name": "steel-chest", "position": {"x": 30, "y": 30}, "surface": arena},
+                {"name": "steel-chest", "position": fixture["chests"][0], "surface": arena},
+            ]
+            observed = mcp.tool("observe", refs=refs, fields=["name"], limit=2)
+            tail = mcp.tool("observe", refs=refs, fields=["name"], offset=observed["next_offset"])
+            check(
+                "reference observation preserves input order and reports the missing entry",
+                observed["entities"][0]["index"] == 1
+                and observed["missing"][0]["index"] == 2
+                and tail["entities"][0]["index"] == 3
+                and tail["entities"][0]["name"] == "steel-chest",
+            )
+
+            blueprint = mcp.tool(
+                "capture_blueprint",
+                surface=arena,
+                area={"left_top": {"x": -22, "y": -22}, "right_bottom": {"x": -15, "y": -14}},
+            )
+            components = [{"ref": blueprint["ref"], "position": {"x": 10, "y": 10}, "direction": 4}]
+            control = mcp.tool("create_plan", surface=arena, components=components)
+            plan = mcp.tool("create_plan", surface=arena, components=components)
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                charted = lua(
+                    "local s=game.surfaces['llm-use-inspection-test']; "
+                    "rcon.print(helpers.table_to_json({charted=game.forces.player.is_chunk_charted(s,{0,0})}))"
+                )["charted"]
+                if charted:
+                    break
+                time.sleep(0.2)
+            check("target sector is charted", charted)
+            mcp.tool("apply_plan", plan_id=control["id"], mode="ghosts")
+            expected = lua("""local s=game.surfaces['llm-use-inspection-test']
+local ghosts=s.find_entities_filtered{type='entity-ghost'}
+table.sort(ghosts,function(a,b) if a.position.x==b.position.x then return a.position.y<b.position.y end
+  return a.position.x<b.position.x end)
+local states={'existing_entity','existing_ghost','blocked','placeable'}; local out={}
+for i,e in ipairs(ghosts) do
+  local pos=e.position; out[#out+1]={position=pos,status=states[i]}
+  if i~=2 then e.destroy() end
+  if i==1 or i==3 then
+    assert(s.create_entity{name=i==1 and 'steel-chest' or 'stone-wall',position=pos,force='player'})
+  end
+end
+rcon.print(helpers.table_to_json(out))""")
+            page = mcp.tool("preview_plan", plan_id=plan["id"], draw=False, limit=2)
+            tail = mcp.tool(
+                "preview_plan", plan_id=plan["id"], draw=False, offset=page["next_offset"]
+            )
+            actual = [
+                {key: row[key] for key in ("position", "status")}
+                for row in page["placement"] + tail["placement"]
+            ]
+            report["preview_evidence"] = {
+                "native": expected,
+                "preview": page["placement"] + tail["placement"],
+            }
+            check(
+                "rotated preview matches native geometry and distinguishes all four placement states",
+                len(expected) == 4
+                and page["total"] == 4
+                and all(row in actual for row in expected),
+            )
+            after = lua(
+                "local s=game.surfaces['llm-use-inspection-test']; "
+                "rcon.print(helpers.table_to_json({ghosts=s.count_entities_filtered{type='entity-ghost'}}))"
+            )["ghosts"]
+            check("preview adds no construction ghosts", after == 1 and page["created_ghosts"] == 0)
+            report["passed"] = True
+            return
         if args.panel_only:
 
             def probe(step):
@@ -777,16 +875,30 @@ rcon.print(helpers.table_to_json({ready=true}))""")
             components=[{"ref": bp["ref"], "position": {"x": 16, "y": 16}, "direction": 0}],
             label="Verification plan",
         )
-        mcp.tool("preview_plan", plan_id=plan["id"], seconds=2)
+        preview = mcp.tool("preview_plan", plan_id=plan["id"], seconds=2)
         actual = lua(
             "rcon.print(helpers.table_to_json({ghosts=game.surfaces['llm-use-verification'].count_entities_filtered{type='entity-ghost'}}))"
         )
         check("preview creates zero construction ghosts", actual["ghosts"] == 0)
         mcp.tool("apply_plan", plan_id=plan["id"], mode="ghosts")
         actual = lua(
-            "local out={} for _,e in pairs(game.surfaces['llm-use-verification'].find_entities_filtered{type='entity-ghost'}) do out[#out+1]={name=e.ghost_name,recipe=e.ghost_name=='assembling-machine-2' and e.get_recipe() and e.get_recipe().name or nil} end rcon.print(helpers.table_to_json({ghosts=out}))"
+            "local out={} for _,e in pairs(game.surfaces['llm-use-verification'].find_entities_filtered{type='entity-ghost'}) do out[#out+1]={name=e.ghost_name,position=e.position,recipe=e.ghost_name=='assembling-machine-2' and e.get_recipe() and e.get_recipe().name or nil} end rcon.print(helpers.table_to_json({ghosts=out}))"
         )
         check("native plan application creates three real ghosts", len(actual["ghosts"]) == 3)
+        report["mixed_layout_preview"] = {
+            "preview": preview["placement"],
+            "native": actual["ghosts"],
+        }
+        check(
+            "preview predicts native positions for a mixed-size blueprint",
+            all(
+                any(
+                    row["name"] == e["name"] and row["position"] == e["position"]
+                    for row in preview["placement"]
+                )
+                for e in actual["ghosts"]
+            ),
+        )
         check(
             "native ghost preserves the assembler recipe",
             any(e.get("recipe") == "iron-gear-wheel" for e in actual["ghosts"]),
@@ -964,6 +1076,11 @@ if __name__ == "__main__":
     parser.add_argument("--game-port", type=int, default=34200)
     parser.add_argument("--rcon-port", type=int, default=27077)
     scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument(
+        "--inspection-only",
+        action="store_true",
+        help="Verify scoped inspection and placement checks",
+    )
     scenario.add_argument(
         "--panel-only", action="store_true", help="Verify the in-game engineer roster"
     )

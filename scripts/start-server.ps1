@@ -55,7 +55,7 @@ if ($Resume) {
     Get-ChildItem -LiteralPath $sourceModPath -Force | ForEach-Object {
         Copy-Item -LiteralPath $_.FullName -Destination $modRoot -Recurse
     }
-    Copy-Item -LiteralPath (Join-Path $projectRoot 'dist\factorio_llm_use_0.1.5.zip') -Destination $modRoot
+    Copy-Item -LiteralPath (Join-Path $projectRoot 'dist\factorio_llm_use_0.1.6.zip') -Destination $modRoot
     $modList = if (Test-Path -LiteralPath $modListPath -PathType Leaf) {
         Get-Content -LiteralPath $modListPath -Raw | ConvertFrom-Json
     } else { @{mods = @(@{name='base';enabled=$true})} }

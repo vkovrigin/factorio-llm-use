@@ -78,18 +78,25 @@ def create_server(bridge: Bridge, default_engineer: str | None = None) -> MCPSer
         surface: str = "nauvis",
         area: dict[str, Any] | None = None,
         position: dict[str, float] | None = None,
-        radius: float = 32,
+        radius: float | None = None,
         names: list[str] | None = None,
         types: list[str] | None = None,
         detailed: bool = False,
         offset: int = 0,
         limit: int = 100,
         engineer: str | None = None,
+        refs: list[dict[str, Any]] | None = None,
+        fields: list[str] | None = None,
     ) -> str:
-        """Read any entity prototypes in an area. Pagination is independent of entity type.
+        """Read entities in an area or by reference. Results include the game tick.
 
-        area: {left_top:{x,y},right_bottom:{x,y}}. Detailed results include fluid,
-        inventory, recipe, power and rail-connection data when supported by the entity.
+        Use area {left_top:{x,y},right_bottom:{x,y}}, position/radius (default radius 32),
+        or refs [{unit_number,surface?} | {name,position:{x,y},surface?}]. Missing references
+        are reported separately by input index. Pass fields to return only those applicable
+        fields plus entity references. Fields include name, type, position, direction,
+        unit_number, surface, force, quality, status, ghost_name, amount, station_name,
+        health, recipe, fluids, electric_network_id, energy, inventories and rail_connections.
+        Without fields, detailed=true includes all supported details.
         """
         return await invoke("observe", locals_to_params(locals()))
 
@@ -377,8 +384,20 @@ def create_server(bridge: Bridge, default_engineer: str | None = None) -> MCPSer
         return await invoke("plan_inspect", locals_to_params(locals()))
 
     @server.tool()
-    async def preview_plan(plan_id: str, seconds: int = 60, engineer: str | None = None) -> str:
-        """Draw temporary footprint overlays. Does not create ghosts or start robot construction."""
+    async def preview_plan(
+        plan_id: str,
+        seconds: int = 60,
+        engineer: str | None = None,
+        draw: bool = True,
+        offset: int = 0,
+        limit: int = 100,
+    ) -> str:
+        """Check planned entity positions and optionally draw footprint overlays.
+
+        Returns a page of placeable, existing entity, existing ghost, blocked, or
+        unverified entries. Existing matches are geometric. Grid snapping, tile work,
+        and interactions between planned entities require separate verification.
+        """
         return await invoke("plan_preview", locals_to_params(locals()))
 
     @server.tool()

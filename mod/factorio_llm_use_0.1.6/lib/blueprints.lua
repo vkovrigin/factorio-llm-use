@@ -166,6 +166,15 @@ local function bounds(record, position, direction)
   return box
 end
 
+local function placement_bounds(record, position, direction)
+  local local_bounds = bounds(record, {x = 0, y = 0}, direction)
+  local lt, rb = local_bounds.left_top, local_bounds.right_bottom
+  local x = math.floor(position.x - (lt.x + rb.x) / 2 + 0.5)
+  local y = math.floor(position.y - (lt.y + rb.y) / 2 + 0.5)
+  return {left_top = {x = lt.x + x, y = lt.y + y}, right_bottom = {x = rb.x + x, y = rb.y + y}},
+    {x = x, y = y}
+end
+
 M.operations.blueprint_inspect = function(s, p)
   local record = resolve(s, p.ref)
   local result = metadata(record, p.ref)
@@ -226,7 +235,7 @@ M.operations.plan_create = function(s, p)
     local position = assert(component.position, "Component position is required")
     plan.components[#plan.components + 1] = {ref = copy.ref, source_ref = component.ref,
       position = position, direction = component.direction or 0,
-      bounds = bounds(resolve(s, copy.ref), position, component.direction),
+      bounds = placement_bounds(resolve(s, copy.ref), position, component.direction),
       entity_count = copy.entity_count, label = component.label or copy.label}
   end
   s.plans[plan.id] = plan
@@ -237,18 +246,84 @@ M.operations.plan_inspect = function(s, p)
   return assert(s.plans and s.plans[p.plan_id], "Unknown plan")
 end
 
+local function same_position(a, b)
+  return math.abs(a.x - b.x) < 0.001 and math.abs(a.y - b.y) < 0.001
+end
+
+local function inspect_placement(surface, force, component, entity, translation, snapped)
+  local offset = rotate(entity.position, component.direction)
+  local pos = {x = translation.x + offset.x, y = translation.y + offset.y}
+  local direction = ((entity.direction or 0) + component.direction) % 16
+  local row = {name = entity.name, position = pos, direction = direction, entity_number = entity.entity_number}
+  if snapped then
+    row.status, row.reason = "unverified", "blueprint_grid_snapping"
+    return row
+  end
+  if not prototypes.entity[entity.name] then
+    row.status, row.reason = "unverified", "missing_prototype"
+    return row
+  end
+  if not force.is_chunk_charted(surface, {math.floor(pos.x / 32), math.floor(pos.y / 32)}) then
+    row.status, row.reason = "unverified", "uncharted_position"
+    return row
+  end
+
+  for _, existing in ipairs(surface.find_entities_filtered{position = pos, force = force}) do
+    local ghost = existing.type == "entity-ghost"
+    local name = ghost and existing.ghost_name or existing.name
+    if name == entity.name and same_position(existing.position, pos) and
+        (not existing.supports_direction or existing.direction == direction) and
+        existing.quality.name == (entity.quality or "normal") then
+      row.status = ghost and "existing_ghost" or "existing_entity"
+      row.ref = world.reference(existing)
+      return row
+    end
+  end
+
+  local placeable = surface.can_place_entity{name = entity.name, position = pos, direction = direction,
+    force = force, build_check_type = defines.build_check_type.blueprint_ghost}
+  row.status = placeable and "placeable" or "blocked"
+  if not placeable then row.reason = "native_placement_check_failed" end
+  return row
+end
+
 M.operations.plan_preview = function(s, p)
   local plan = M.operations.plan_inspect(s, p)
-  for _, component in ipairs(plan.components) do
-    rendering.draw_rectangle{surface = plan.surface, left_top = component.bounds.left_top,
-      right_bottom = component.bounds.right_bottom, color = {r = 0.2, g = 0.8, b = 1},
-      width = 3, time_to_live = 60 * (p.seconds or 60), forces = {plan.force}}
-    rendering.draw_text{surface = plan.surface, target = component.bounds.left_top,
-      text = component.label or component.ref, color = {r = 0.2, g = 0.8, b = 1},
-      scale = 1.5, time_to_live = 60 * (p.seconds or 60), forces = {plan.force}}
+  local surface = assert(game.surfaces[plan.surface], "Plan surface no longer exists")
+  local force = assert(game.forces[plan.force], "Plan force no longer exists")
+  local offset, limit = p.offset or 0, math.min(p.limit or 100, 500)
+  assert(offset >= 0 and offset % 1 == 0 and limit > 0 and limit % 1 == 0, "Invalid pagination")
+  local seconds = p.seconds or 60
+  assert(p.draw == false or seconds >= 0, "Preview duration must be non-negative")
+  local placement, counts, total, unverified_tiles = {}, {}, 0, 0
+  for index, component in ipairs(plan.components) do
+    local record = resolve(s, component.ref)
+    local box, translation = placement_bounds(record, component.position, component.direction)
+    if p.draw ~= false then
+      rendering.draw_rectangle{surface = surface, left_top = box.left_top,
+        right_bottom = box.right_bottom, color = {r = 0.2, g = 0.8, b = 1},
+        width = 3, time_to_live = 60 * seconds, forces = {force}}
+      rendering.draw_text{surface = surface, target = box.left_top,
+        text = component.label or component.ref, color = {r = 0.2, g = 0.8, b = 1},
+        scale = 1.5, time_to_live = 60 * seconds, forces = {force}}
+    end
+    local entities = record.get_blueprint_entities() or {}
+    unverified_tiles = unverified_tiles + #(record.get_blueprint_tiles() or {})
+    if #placement < limit and total + #entities > offset then
+      local snapped = record.blueprint_snap_to_grid ~= nil
+      for i = math.max(1, offset + 1 - total), math.min(#entities, offset + limit - total) do
+        local row = inspect_placement(surface, force, component, entities[i], translation, snapped)
+        row.component = index
+        placement[#placement + 1] = row
+        counts[row.status] = (counts[row.status] or 0) + 1
+      end
+    end
+    total = total + #entities
   end
   return {plan_id = plan.id, status = "preview", created_ghosts = 0,
-          note = "Visual overlay only. No buildings, ghosts or deconstruction orders were created."}
+    surface = plan.surface, tick = game.tick, placement = placement, page_counts = counts, total = total,
+    next_offset = offset + limit < total and offset + limit or nil, unverified_tiles = unverified_tiles,
+    note = "Read-only per-entity checks; existing entities match geometry, not settings. Tiles, inter-component overlaps and placement rules that depend on the full blueprint are not validated."}
 end
 
 M.operations.plan_apply = function(s, p)

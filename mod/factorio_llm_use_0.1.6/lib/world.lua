@@ -13,66 +13,94 @@ function M.remember(s, e)
   return e
 end
 
-function M.entity(e, detailed, s)
-  if s then M.remember(s, e) end
-  local data = {name = e.name, type = e.type, unit_number = e.unit_number,
-                position = e.position, surface = e.surface.name, force = e.force.name,
-                direction = e.direction, quality = e.quality.name}
-  data.status = safe(function() return e.status end)
-  if e.type == "entity-ghost" then data.ghost_name = e.ghost_name end
-  if e.type == "resource" then data.amount = e.amount end
-  if e.type == "train-stop" then data.station_name = e.backer_name end
-  if detailed then
-    data.health = safe(function() return e.health end)
-    data.recipe = safe(function() local r = e.get_recipe() return r and r.name end)
-    data.fluids = safe(function() return e.get_fluid_contents() end)
-    data.electric_network_id = safe(function() return e.electric_network_id end)
-    data.energy = safe(function() return e.energy end)
-    data.inventories = {}
-    local seen = {}
-    for name, id in pairs(defines.inventory) do
-      if not seen[id] then
-        seen[id] = true
-        local inv = safe(function() return e.get_inventory(id) end)
-        if inv then data.inventories[#data.inventories + 1] = {
-          name = name, index = id, slots = #inv, contents = inv.get_contents()
-        } end
+local function inventories(e)
+  local result, seen = {}, {}
+  for name, id in pairs(defines.inventory) do
+    if not seen[id] then
+      seen[id] = true
+      local inv = safe(function() return e.get_inventory(id) end)
+      if inv then result[#result + 1] = {
+        name = name, index = id, slots = #inv, contents = inv.get_contents()
+      } end
+    end
+  end
+  return result
+end
+
+local function rail_connections(e)
+  local result = {}
+  for _, direction in pairs(defines.rail_direction) do
+    for _, connection in pairs(defines.rail_connection_direction) do
+      if connection ~= defines.rail_connection_direction.none then
+        local other = e.get_connected_rail{rail_direction = direction, rail_connection_direction = connection}
+        if other then result[#result + 1] = {unit_number = other.unit_number,
+          name = other.name, position = other.position, rail_direction = direction,
+          rail_connection_direction = connection} end
       end
     end
-    data.rail_connections = safe(function()
-      local result = {}
-      for _, direction in pairs(defines.rail_direction) do
-        for _, connection in pairs(defines.rail_connection_direction) do
-          if connection ~= defines.rail_connection_direction.none then
-            local other = e.get_connected_rail{
-              rail_direction = direction, rail_connection_direction = connection
-            }
-            if other then result[#result + 1] = {unit_number = other.unit_number,
-              name = other.name, position = other.position, rail_direction = direction,
-              rail_connection_direction = connection} end
-          end
-        end
-      end
-      return result
+  end
+  return result
+end
+
+local base_fields = {"name", "type", "unit_number", "position", "surface", "force", "direction",
+  "quality", "status", "ghost_name", "amount", "station_name"}
+local detail_fields = {"health", "recipe", "fluids", "electric_network_id", "energy", "inventories", "rail_connections"}
+local readers = {
+  surface = function(e) return e.surface.name end,
+  force = function(e) return e.force.name end,
+  quality = function(e) return e.quality.name end,
+  ghost_name = function(e) if e.type == "entity-ghost" then return e.ghost_name end end,
+  amount = function(e) if e.type == "resource" then return e.amount end end,
+  station_name = function(e) if e.type == "train-stop" then return e.backer_name end end,
+  recipe = function(e) local r = e.get_recipe() return r and r.name end,
+  fluids = function(e) return e.get_fluid_contents() end,
+  inventories = inventories,
+  rail_connections = rail_connections
+}
+local supported = {}
+for _, group in ipairs({base_fields, detail_fields}) do
+  for _, name in ipairs(group) do supported[name] = true end
+end
+
+local function read_fields(e, data, fields)
+  for _, name in ipairs(fields) do
+    data[name] = safe(function()
+      if readers[name] then return readers[name](e) end
+      return e[name]
     end)
   end
+end
+
+function M.entity(e, detailed, s, fields)
+  if s then M.remember(s, e) end
+  local data = {}
+  read_fields(e, data, fields or base_fields)
+  if not fields and detailed then read_fields(e, data, detail_fields) end
   return data
 end
 
+function M.reference(e)
+  return {unit_number = e.unit_number, name = e.name, position = e.position, surface = e.surface.name}
+end
+
 function M.surface(s, p)
-  local surface = game.surfaces[p.surface or (s.agent and s.agent.surface.name) or "nauvis"]
+  local surface = game.surfaces[p.surface or (s.agent and s.agent.valid and s.agent.surface.name) or "nauvis"]
   return assert(surface, "Unknown surface")
 end
 
-function M.target(s, p)
+local function resolve_entity(s, p)
   if p.unit_number then
     local known = s.entity_refs and s.entity_refs[p.unit_number]
     if known and known.valid then return known end
     local entity = game.get_entity_by_unit_number(p.unit_number)
     if entity then return M.remember(s, entity) end
   end
-  assert(p.name and p.position, "unit_number or name/position is required")
-  return M.remember(s, assert(M.surface(s, p).find_entity(p.name, p.position), "Entity no longer exists"))
+  if p.name and p.position then return M.surface(s, p).find_entity(p.name, p.position) end
+end
+
+function M.target(s, p)
+  assert(p.unit_number or (p.name and p.position), "unit_number or name/position is required")
+  return M.remember(s, assert(resolve_entity(s, p), "Entity no longer exists"))
 end
 
 M.operations.world = function()
@@ -92,9 +120,35 @@ M.operations.world = function()
 end
 
 M.operations.observe = function(s, p)
+  local offset, limit = p.offset or 0, math.min(p.limit or 100, 1000)
+  assert(offset >= 0 and offset % 1 == 0 and limit > 0 and limit % 1 == 0, "Invalid pagination")
+  if p.fields then
+    assert(type(p.fields) == "table", "fields must be a list")
+    for _, name in ipairs(p.fields) do assert(supported[name], "Unknown observation field: " .. tostring(name)) end
+  end
+  local result, missing = {}, {}
+  if p.refs then
+    assert(not (p.area or p.position or p.radius or p.names or p.types or p.force),
+      "Use refs or area filters in an observation")
+    for i = offset + 1, math.min(offset + limit, #p.refs) do
+      local ref = p.refs[i]
+      assert(type(ref) == "table" and (ref.unit_number or (ref.name and ref.position)),
+        "Each reference needs a unit_number or name and position")
+      local e = resolve_entity(s, {unit_number = ref.unit_number, name = ref.name,
+        position = ref.position, surface = ref.surface or p.surface})
+      if e and (not ref.surface or e.surface.name == ref.surface) and
+        (not ref.unit_number or e.unit_number == ref.unit_number) then
+        local row = M.entity(e, p.detailed, s, p.fields)
+        row.ref, row.index = M.reference(e), i
+        result[#result + 1] = row
+      else missing[#missing + 1] = {index = i, ref = ref} end
+    end
+    return {entities = result, missing = missing, total = #p.refs, tick = game.tick,
+      next_offset = offset + limit < #p.refs and offset + limit or nil}
+  end
   local surface = M.surface(s, p)
   local filter = {area = p.area, position = not p.area and
-      (p.position or (s.agent and s.agent.position) or {0, 0}) or nil,
+      (p.position or (s.agent and s.agent.valid and s.agent.position) or {0, 0}) or nil,
     radius = not p.area and (p.radius or 32) or nil, name = p.names, type = p.types,
     force = p.force}
   local entities = surface.find_entities_filtered(filter)
@@ -103,13 +157,13 @@ M.operations.observe = function(s, p)
     if a.position.x ~= b.position.x then return a.position.x < b.position.x end
     return (a.unit_number or 0) < (b.unit_number or 0)
   end)
-  local offset, limit = p.offset or 0, math.min(p.limit or 100, 1000)
-  assert(offset >= 0 and limit > 0, "Invalid pagination")
-  local result = {}
   for i = offset + 1, math.min(offset + limit, #entities) do
-    result[#result + 1] = M.entity(entities[i], p.detailed, s)
+    local e = entities[i]
+    local row = M.entity(e, p.detailed, s, p.fields)
+    if p.fields then row.ref = M.reference(e) end
+    result[#result + 1] = row
   end
-  return {surface = surface.name, entities = result, total = #entities,
+  return {surface = surface.name, entities = result, total = #entities, tick = game.tick,
     next_offset = offset + limit < #entities and offset + limit or nil}
 end
 

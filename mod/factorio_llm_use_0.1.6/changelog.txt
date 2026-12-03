@@ -1,4 +1,10 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.1.6
+Date: 2026-12-03
+  Features:
+    - Observe named fields by area or entity reference.
+    - Preview planned entity placement without placing construction work.
+---------------------------------------------------------------------------------------------------
 Version: 0.1.5
 Date: 2026-12-03
   Features:
