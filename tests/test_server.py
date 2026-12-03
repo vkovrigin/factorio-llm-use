@@ -17,6 +17,16 @@ class BoundaryBridge:
 
 
 class ServerTests(unittest.IsolatedAsyncioTestCase):
+    async def test_engineer_selection_is_per_call_with_a_configurable_default(self):
+        server = create_server(BoundaryBridge(), default_engineer="builder")
+        for arguments, expected in (({}, "builder"), ({"engineer": "supplier"}, "supplier")):
+            result = await server.call_tool("get_agent_status", arguments)
+            response = json.loads(result.content[0].text)
+            self.assertEqual(response["result"]["params"], {"engineer": expected})
+        result = await server.call_tool("list_engineers", {})
+        response = json.loads(result.content[0].text)
+        self.assertIsNone(response["result"]["params"])
+
     async def test_respawn_recovery_is_available_without_character_parameters(self):
         server = create_server(BoundaryBridge())
         tools = await server.list_tools()

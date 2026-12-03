@@ -48,7 +48,7 @@ class McpClient:
             {
                 "protocolVersion": "2025-06-18",
                 "capabilities": {},
-                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.2"},
+                "clientInfo": {"name": "factorio-llm-use-engine-check", "version": "0.1.3"},
             },
         )
         self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
@@ -261,6 +261,64 @@ rcon.print(helpers.table_to_json(out))""")
     return save("coop-completed")
 
 
+def verify_crew(mcp, lua, check, restart):
+    original = mcp.tool("get_agent_status")["unit_number"]
+    alpha = mcp.tool("create_engineer", engineer_id="builder", label="Builder")
+    beta = mcp.tool("create_engineer", engineer_id="supplier", label="Supplier")
+    check(
+        "two named engineers have distinct characters and preserve the default engineer",
+        len({original, alpha["unit_number"], beta["unit_number"]}) == 3,
+    )
+    check(
+        "repeated create retains the same character",
+        mcp.tool("create_engineer", engineer_id="builder")["unit_number"] == alpha["unit_number"],
+    )
+    lua("""local s=game.create_surface('llm-use-crew-test',{width=128,height=128,autoplace_controls={}})
+s.request_to_generate_chunks({0,0},2); s.force_generate_chunk_requests()
+for _,e in pairs(s.find_entities_filtered{area={{-32,-32},{32,32}}}) do e.destroy() end
+local tiles={} for x=-32,31 do for y=-32,31 do tiles[#tiles+1]={name='grass-1',position={x,y}} end end
+s.set_tiles(tiles)
+local a=remote.call('factorio_llm_use','get_agent','builder'); a.teleport({-20,-4},s)
+local b=remote.call('factorio_llm_use','get_agent','supplier'); b.teleport({-20,4},s)
+a.insert{name='iron-plate',count=10}; b.insert{name='copper-plate',count=12}
+rcon.print('true')""")
+    a = mcp.tool("move_to", engineer="builder", x=20, y=-4, surface="llm-use-crew-test")
+    b = mcp.tool("move_to", engineer="supplier", x=20, y=4, surface="llm-use-crew-test")
+    state = {e["engineer"]: e for e in mcp.tool("list_engineers")["engineers"]}
+    check(
+        "two characters run independent actions at the same time",
+        state["builder"]["action"]["id"] == a["action_id"]
+        and state["supplier"]["action"]["id"] == b["action_id"],
+    )
+    mcp.tool("cancel_action", engineer="builder")
+    check(
+        "cancelling builder leaves supplier moving",
+        mcp.tool("get_action_status", engineer="builder", action_id=a["action_id"])["status"]
+        == "cancelled"
+        and mcp.tool("get_action_status", engineer="supplier", action_id=b["action_id"])["status"]
+        == "running",
+    )
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        status = mcp.tool("get_action_status", engineer="supplier", action_id=b["action_id"])[
+            "status"
+        ]
+        if status != "running":
+            break
+        time.sleep(0.2)
+    check("supplier completes its own route", status == "succeeded")
+    mcp = restart("crew-built")
+    a = mcp.tool("get_agent_status", engineer="builder")
+    b = mcp.tool("get_agent_status", engineer="supplier")
+    check(
+        "engineers and their separate inventories persist through a server restart",
+        a["unit_number"] == alpha["unit_number"]
+        and b["unit_number"] == beta["unit_number"]
+        and {i["name"]: i["count"] for i in a["inventory"]} == {"iron-plate": 10}
+        and {i["name"]: i["count"] for i in b["inventory"]} == {"copper-plate": 12},
+    )
+
+
 def run(args):
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     root = PROJECT / ".runtime" / f"verify-{timestamp}-{uuid4().hex[:8]}"
@@ -269,7 +327,7 @@ def run(args):
     for source in Path(args.mods).iterdir():
         if source.is_file():
             shutil.copy2(source, root / "mods" / source.name)
-    shutil.copytree(PROJECT / "mod/factorio_llm_use_0.1.2", root / "mods/factorio_llm_use_0.1.2")
+    shutil.copytree(PROJECT / "mod/factorio_llm_use_0.1.3", root / "mods/factorio_llm_use_0.1.3")
     mods = json.loads((root / "mods/mod-list.json").read_text(encoding="utf-8-sig"))
     mods["mods"] = [m for m in mods["mods"] if m["name"] != "factorio_llm_use"]
     mods["mods"].append({"name": "factorio_llm_use", "enabled": True})
@@ -370,7 +428,7 @@ def run(args):
     try:
         process = start(copied_save)
         mcp = McpClient(password, args.rcon_port, root)
-        if args.coop_only:
+        if args.coop_only or args.crew_only:
 
             def save(name):
                 bridge.command("/server-save " + name)
@@ -397,7 +455,10 @@ def run(args):
                 mcp = McpClient(password, args.rcon_port, root)
                 return mcp
 
-            report["completed_save"] = str(verify_coop(mcp, bridge, lua, check, restart, save))
+            if args.crew_only:
+                verify_crew(mcp, lua, check, restart)
+            else:
+                report["completed_save"] = str(verify_coop(mcp, bridge, lua, check, restart, save))
             with Path(args.save).open("rb") as original:
                 check(
                     "source save SHA-256 is unchanged",
@@ -707,7 +768,9 @@ if __name__ == "__main__":
     parser.add_argument("--mods", required=True)
     parser.add_argument("--game-port", type=int, default=34200)
     parser.add_argument("--rcon-port", type=int, default=27077)
-    parser.add_argument(
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument("--crew-only", action="store_true", help="Verify multiple engineers")
+    scenario.add_argument(
         "--coop-only", action="store_true", help="Verify the blueprint handoff and session restart"
     )
     run(parser.parse_args())

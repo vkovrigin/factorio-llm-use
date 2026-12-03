@@ -1,4 +1,9 @@
 ---------------------------------------------------------------------------------------------------
+Version: 0.1.3
+Date: 2026-12-03
+  Features:
+    - Add independently controlled engineers with separate inventories, actions and construction plans.
+---------------------------------------------------------------------------------------------------
 Version: 0.1.2
 Date: 2026-12-03
   Changes:

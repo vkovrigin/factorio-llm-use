@@ -41,7 +41,7 @@ local function spawn(s)
   if not pos then return nil, "No free space for the AI character near spawn" end
   local character = surface.create_entity{name = "character", position = pos, force = force}
   if not character then return nil, "Could not create AI character" end
-  character.name_tag = "LLM engineer"
+  character.name_tag = s.label or "LLM engineer"
   s.agent, s.spawned = character, true
   s.respawn_tick, s.respawn_error = nil, nil
   return character

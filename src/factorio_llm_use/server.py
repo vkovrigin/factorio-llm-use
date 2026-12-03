@@ -15,10 +15,13 @@ from mcp.server.mcpserver.exceptions import ToolError
 from .bridge import Bridge, BridgeError
 
 
-def create_server(bridge: Bridge) -> MCPServer:
+def create_server(bridge: Bridge, default_engineer: str | None = None) -> MCPServer:
     server = MCPServer("Factorio LLM Use")
 
     async def invoke(operation: str, params: dict[str, Any] | None = None) -> str:
+        if default_engineer and operation not in {"list_engineers", "create_engineer"}:
+            params = dict(params or {})
+            params["engineer"] = params.get("engineer") or default_engineer
         try:
             result = await asyncio.to_thread(bridge.call, operation, params)
         except (BridgeError, OSError) as exc:
@@ -26,9 +29,23 @@ def create_server(bridge: Bridge) -> MCPServer:
         return json.dumps(result, ensure_ascii=False)
 
     @server.tool()
-    async def factorio_ping() -> str:
+    async def list_engineers() -> str:
+        """List engineer IDs, names, character positions and active actions in this game."""
+        return await invoke("list_engineers")
+
+    @server.tool()
+    async def create_engineer(engineer_id: str, label: str | None = None) -> str:
+        """Create an independent engineer near player spawn or return one with this ID.
+
+        Pass its ID as engineer to action, inventory and construction tools. For long
+        actions, poll get_action_status for that same engineer to keep its action alive.
+        """
+        return await invoke("create_engineer", locals_to_params(locals()))
+
+    @server.tool()
+    async def factorio_ping(engineer: str | None = None) -> str:
         """Check the connection, game version and supported operations."""
-        return await invoke("ping")
+        return await invoke("ping", locals_to_params(locals()))
 
     @server.tool()
     async def get_world() -> str:
@@ -36,18 +53,18 @@ def create_server(bridge: Bridge) -> MCPServer:
         return await invoke("world")
 
     @server.tool()
-    async def get_agent_status() -> str:
+    async def get_agent_status(engineer: str | None = None) -> str:
         """Read the independent AI character's actual inventory, position and action."""
-        return await invoke("agent_status")
+        return await invoke("agent_status", locals_to_params(locals()))
 
     @server.tool()
-    async def respawn_agent() -> str:
+    async def respawn_agent(engineer: str | None = None) -> str:
         """Recover a dead or missing AI at the player force spawn with an empty inventory.
 
         Leaves corpses and their items untouched. An already living AI is unchanged.
         Death also triggers automatic recovery after 300 game ticks.
         """
-        return await invoke("respawn_agent")
+        return await invoke("respawn_agent", locals_to_params(locals()))
 
     @server.tool()
     async def observe(
@@ -60,6 +77,7 @@ def create_server(bridge: Bridge) -> MCPServer:
         detailed: bool = False,
         offset: int = 0,
         limit: int = 100,
+        engineer: str | None = None,
     ) -> str:
         """Read any entity prototypes in an area. Pagination is independent of entity type.
 
@@ -74,13 +92,19 @@ def create_server(bridge: Bridge) -> MCPServer:
         name: str | None = None,
         position: dict[str, float] | None = None,
         surface: str = "nauvis",
+        engineer: str | None = None,
     ) -> str:
         """Inspect an entity, including inventory indices and connected rails. No reach required."""
         return await invoke("inspect_entity", locals_to_params(locals()))
 
     @server.tool()
     async def move_to(
-        x: float, y: float, surface: str | None = None, within: float = 0.5, timeout: float = 120
+        x: float,
+        y: float,
+        surface: str | None = None,
+        within: float = 0.5,
+        timeout: float = 120,
+        engineer: str | None = None,
     ) -> str:
         """Walk with the engine pathfinder. Returns an action ID; never teleports."""
         return await invoke("move_to", locals_to_params(locals()))
@@ -93,24 +117,27 @@ def create_server(bridge: Bridge) -> MCPServer:
         surface: str | None = None,
         count: int = 1,
         timeout: float = 120,
+        engineer: str | None = None,
     ) -> str:
         """Mine resources or recover structures using real mining time and interaction reach."""
         return await invoke("mine_entity", locals_to_params(locals()))
 
     @server.tool()
-    async def craft(recipe: str, count: int = 1, quality: str | None = None) -> str:
+    async def craft(
+        recipe: str, count: int = 1, quality: str | None = None, engineer: str | None = None
+    ) -> str:
         """Queue hand crafting using real ingredients and game time. Returns an action ID."""
         return await invoke("craft", locals_to_params(locals()))
 
     @server.tool()
-    async def get_action_status(action_id: str | None = None) -> str:
+    async def get_action_status(action_id: str | None = None, engineer: str | None = None) -> str:
         """Read completion, cancellation or failure of the current or most recent action."""
-        return await invoke("action_status", {"action_id": action_id})
+        return await invoke("action_status", locals_to_params(locals()))
 
     @server.tool()
-    async def cancel_action() -> str:
+    async def cancel_action(engineer: str | None = None) -> str:
         """Stop the AI character and cancel its current action, returning crafting ingredients."""
-        return await invoke("cancel_action")
+        return await invoke("cancel_action", locals_to_params(locals()))
 
     @server.tool()
     async def place_entity(
@@ -119,6 +146,7 @@ def create_server(bridge: Bridge) -> MCPServer:
         direction: int = 0,
         quality: str = "normal",
         underground_type: Literal["input", "output"] | None = None,
+        engineer: str | None = None,
     ) -> str:
         """Build any item.place_result prototype from the AI inventory within normal reach.
 
@@ -138,6 +166,7 @@ def create_server(bridge: Bridge) -> MCPServer:
         surface: str | None = None,
         inventory: str | int | None = None,
         quality: str = "normal",
+        engineer: str | None = None,
     ) -> str:
         """Transfer real items to/from a nearby entity.
 
@@ -157,6 +186,7 @@ def create_server(bridge: Bridge) -> MCPServer:
         direction: int | None = None,
         station_name: str | None = None,
         control_parameters: dict[str, Any] | None = None,
+        engineer: str | None = None,
     ) -> str:
         """Configure a nearby machine, station or control behavior using native entity methods."""
         return await invoke("configure_entity", locals_to_params(locals()))
@@ -205,6 +235,7 @@ def create_server(bridge: Bridge) -> MCPServer:
         recursive: bool = False,
         offset: int = 0,
         limit: int = 100,
+        engineer: str | None = None,
     ) -> str:
         """Browse player/game libraries, nested books, inventory and captured blueprints.
 
@@ -220,22 +251,25 @@ def create_server(bridge: Bridge) -> MCPServer:
         label: str = "Captured layout",
         include_tiles: bool = False,
         include_trains: bool = False,
+        engineer: str | None = None,
     ) -> str:
         """Capture a layout, including sandbox surfaces, with native blueprint settings."""
         return await invoke("blueprint_capture", locals_to_params(locals()))
 
     @server.tool()
-    async def import_blueprint(data: str) -> str:
+    async def import_blueprint(data: str, engineer: str | None = None) -> str:
         """Import an exported blueprint or nested book into bridge-owned storage."""
-        return await invoke("blueprint_import", {"data": data})
+        return await invoke("blueprint_import", locals_to_params(locals()))
 
     @server.tool()
-    async def export_blueprint(ref: str) -> str:
+    async def export_blueprint(ref: str, engineer: str | None = None) -> str:
         """Export an exact blueprint or book record as a standard Factorio string."""
-        return await invoke("blueprint_export", {"ref": ref})
+        return await invoke("blueprint_export", locals_to_params(locals()))
 
     @server.tool()
-    async def inspect_blueprint(ref: str, include_entities: bool = False) -> str:
+    async def inspect_blueprint(
+        ref: str, include_entities: bool = False, engineer: str | None = None
+    ) -> str:
         """Read footprint, quantities, stations, grid snapping and optional full native entities."""
         return await invoke("blueprint_inspect", locals_to_params(locals()))
 
@@ -249,6 +283,7 @@ def create_server(bridge: Bridge) -> MCPServer:
         allow_resources: bool = False,
         offset: int = 0,
         limit: int = 200,
+        engineer: str | None = None,
     ) -> str:
         """Find candidate footprints without existing structures, water or cliffs.
 
@@ -259,7 +294,10 @@ def create_server(bridge: Bridge) -> MCPServer:
 
     @server.tool()
     async def create_plan(
-        surface: str, components: list[dict[str, Any]], label: str = "Construction plan"
+        surface: str,
+        components: list[dict[str, Any]],
+        label: str = "Construction plan",
+        engineer: str | None = None,
     ) -> str:
         """Freeze an ordered plan of native blueprints without building anything.
 
@@ -269,17 +307,17 @@ def create_server(bridge: Bridge) -> MCPServer:
         return await invoke("plan_create", locals_to_params(locals()))
 
     @server.tool()
-    async def inspect_plan(plan_id: str) -> str:
+    async def inspect_plan(plan_id: str, engineer: str | None = None) -> str:
         """Read a persistent construction plan and its application state."""
-        return await invoke("plan_inspect", {"plan_id": plan_id})
+        return await invoke("plan_inspect", locals_to_params(locals()))
 
     @server.tool()
-    async def preview_plan(plan_id: str, seconds: int = 60) -> str:
+    async def preview_plan(plan_id: str, seconds: int = 60, engineer: str | None = None) -> str:
         """Draw temporary footprint overlays. Does not create ghosts or start robot construction."""
         return await invoke("plan_preview", locals_to_params(locals()))
 
     @server.tool()
-    async def apply_plan(plan_id: str, mode: Literal["ghosts"]) -> str:
+    async def apply_plan(plan_id: str, mode: Literal["ghosts"], engineer: str | None = None) -> str:
         """Place a plan as native ghosts. Supplied construction robots can build them immediately.
 
         Use only when the assigned task authorizes placing ghosts. Normal placement does not
@@ -288,7 +326,9 @@ def create_server(bridge: Bridge) -> MCPServer:
         return await invoke("plan_apply", locals_to_params(locals()))
 
     @server.tool()
-    async def shoot_at(position: dict[str, float], seconds: float = 2) -> str:
+    async def shoot_at(
+        position: dict[str, float], seconds: float = 2, engineer: str | None = None
+    ) -> str:
         """Aim/shoot for a bounded duration with real weapons/ammo; executed per tick by the mod.
 
         This primitive does not establish reliable autonomous combat or tactical threat response.
@@ -309,7 +349,11 @@ def create_server(bridge: Bridge) -> MCPServer:
 
 
 def locals_to_params(values: dict[str, Any]) -> dict[str, Any]:
-    return {name: value for name, value in values.items() if name not in {"invoke", "server"}}
+    return {
+        name: value
+        for name, value in values.items()
+        if name not in {"invoke", "server"} and not (name == "engineer" and value is None)
+    }
 
 
 def main() -> None:
@@ -323,17 +367,18 @@ def main() -> None:
         int(os.environ.get("FACTORIO_RCON_PORT", "27075")),
     )
     stop = threading.Event()
+    default_engineer = os.environ.get("FACTORIO_ENGINEER_ID")
 
     def heartbeat() -> None:
         while not stop.wait(2):
             try:
-                bridge.call("ping")
+                bridge.call("ping", {"engineer": default_engineer} if default_engineer else None)
             except (OSError, RuntimeError):
                 pass
 
     threading.Thread(target=heartbeat, daemon=True).start()
     try:
-        create_server(bridge).run()
+        create_server(bridge, default_engineer).run()
     finally:
         stop.set()
 

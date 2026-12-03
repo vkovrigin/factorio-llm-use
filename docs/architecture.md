@@ -24,13 +24,21 @@ dedicated typed tool. The assistant remains responsible for the assigned task sc
 
 ## Identity and execution
 
-The AI is a `LuaEntity` character, not `game.connected_players[1]`. It continues to
-exist with no human connected. Only one walk/mine/craft/shoot action runs at a time.
+Each engineer is a persistent `LuaEntity` character. Each has its own inventory,
+blueprints, construction plans and active action. Engineers can work independently
+in the same game and share the player force's factories and research.
+
+Use `list_engineers` to see the roster and `create_engineer(engineer_id, label)` to
+add a named character. Pass `engineer` to the action and construction tools to
+address a character. A dedicated MCP process can set `FACTORIO_ENGINEER_ID` for its
+default target. When explicitly targeting another engineer, poll that engineer's
+running action to keep its heartbeat current.
 Movement and shooting are applied by game ticks, while the MCP client polls action
 state. A missing heartbeat cancels movement and mining, and returns unconsumed
 crafting ingredients. Combat tactics and reliable automatic retreat are not claimed.
 
-The single current character lives in `storage.llm.agent`. `on_entity_died` clears
+The original engineer retains the ID `default` and lives in `storage.llm.agent`.
+Additional engineers persist under `storage.llm.engineers`. `on_entity_died` clears
 that reference, fails the active action and stores a deadline 300 ticks ahead.
 The persistent tick handler creates an empty character at the player force spawn
 on Nauvis (or the first surface if Nauvis is absent), replacing the shared reference.
