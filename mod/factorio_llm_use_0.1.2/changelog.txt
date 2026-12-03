@@ -1,0 +1,11 @@
+---------------------------------------------------------------------------------------------------
+Version: 0.1.2
+Date: 2026-12-03
+  Changes:
+    - Identify the co-op fork in the in-game mod manager.
+    - Preserve blueprint payloads, cancel timed-out actions, and reuse the Windows session mod snapshot.
+---------------------------------------------------------------------------------------------------
+Version: 0.1.1
+Date: 2026-11-04
+  Graphics:
+    - Added an AI engineer thumbnail for the mod portal and in-game mod browser.
